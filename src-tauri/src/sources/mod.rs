@@ -7,3 +7,5 @@ pub mod gog;
 pub mod steam_local;
 #[allow(dead_code)]
 pub mod folders;
+#[allow(dead_code)]
+pub mod steam_api;
