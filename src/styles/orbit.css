@@ -151,6 +151,7 @@ nav a.on {
 /* ---------- banner ---------- */
 .hero {
   position: relative;
+  z-index: 2;
   height: 72vh;
   min-height: 560px;
   background: #111 center 30% / cover;
@@ -170,10 +171,10 @@ nav a.on {
   min-height: 0;
   margin: 6px 44px 0;
   border-radius: 14px;
-  overflow: hidden;
 }
 [data-theme="light"] .hero::after {
   background: linear-gradient(90deg, #000b 0%, #0000 60%);
+  border-radius: inherit;
 }
 .hero .in {
   position: absolute;
@@ -1041,7 +1042,207 @@ fieldset {
 .profile {
   padding-top: 110px;
 }
+/* ---------- detalhes ---------- */
+.prog {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: 0 0 20px;
+}
+.prog .bar {
+  flex: 1;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--line);
+  overflow: hidden;
+}
+.prog .bar b {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+.prog span {
+  font: 600 14px var(--head);
+  color: var(--mute);
+  white-space: nowrap;
+}
+.side2 {
+  display: grid;
+  grid-template-columns: 1fr 340px;
+  gap: 32px;
+  align-items: start;
+}
+.side2 > * {
+  min-width: 0;
+}
+.facts h3 {
+  font-size: 17px;
+  margin-bottom: 8px;
+}
+.facts > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 16px;
+  padding: 12px 0;
+  font-size: 14px;
+}
+.facts > div + div {
+  border-top: 1px solid var(--line);
+}
+.facts > div > span {
+  color: var(--mute);
+  flex: none;
+}
+.facts > div > b {
+  text-align: right;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.fact-sources {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.fact-src {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.fact-path {
+  font-weight: 500;
+  color: var(--mute);
+}
+.stars {
+  color: var(--accent);
+  font-size: 13px;
+  letter-spacing: 1px;
+}
+.notice {
+  color: var(--mute);
+  font-size: 15px;
+}
+.empty-list {
+  color: var(--mute);
+  padding: 18px 0;
+  font-size: 14.5px;
+}
+.btn.icon-only {
+  padding: 0 14px;
+}
+.gmenu-wrap {
+  position: relative;
+}
+.gmenu {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 8px);
+  width: 280px;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 6px;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.gmenu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 10px;
+  border-radius: 8px;
+  font-size: 14px;
+  text-align: left;
+  color: var(--ink);
+}
+.gmenu-item:hover {
+  background: var(--surface2);
+  text-decoration: none;
+  filter: none;
+}
+.gmenu-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  font-size: 13.5px;
+  color: var(--mute);
+}
+.gmenu-pills {
+  display: flex;
+  gap: 4px;
+}
+.star-btn,
+.rank-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  color: var(--mute);
+  font: 600 12.5px var(--head);
+}
+.star-btn:hover,
+.rank-btn:hover {
+  background: var(--surface2);
+  color: var(--ink);
+  text-decoration: none;
+}
+.star-btn.on {
+  color: var(--accent);
+}
+.rank-btn.on {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.gmenu-sep {
+  height: 1px;
+  background: var(--line);
+  margin: 6px 4px;
+}
+.gmenu-sub {
+  padding: 6px 10px 4px;
+  font-size: 12.5px;
+  color: var(--mute);
+}
+.gmenu-src {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  font-size: 13.5px;
+}
+.gmenu-src span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.gmenu-rename {
+  display: flex;
+  gap: 6px;
+  padding: 6px 8px;
+}
+.gmenu-rename input {
+  flex: 1;
+  height: 34px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  padding: 0 10px;
+  font-size: 13.5px;
+}
+
 @media (max-width: 1080px) {
+  .side2 {
+    grid-template-columns: 1fr;
+  }
   header {
     gap: 18px;
     padding-inline: 26px;

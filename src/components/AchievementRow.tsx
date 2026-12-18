@@ -4,7 +4,17 @@ import { SourceIcon } from "./SourceIcon";
 import type { AchievementView } from "../lib/api";
 import { background } from "../lib/media";
 import { rarityLabel, relativeDay } from "../lib/format";
-export function AchievementRow({ ach: a }: { ach: AchievementView }) {
+export function AchievementRow({
+  ach: a,
+  showGame = true,
+  showWhen = true,
+  compact = false,
+}: {
+  ach: AchievementView;
+  showGame?: boolean;
+  showWhen?: boolean;
+  compact?: boolean;
+}) {
   const locked = a.unlockedAt === null,
     icon = locked ? a.iconGray || a.icon : a.icon,
     rarity = rarityLabel(a.globalPct, a.origin);
@@ -15,18 +25,22 @@ export function AchievementRow({ ach: a }: { ach: AchievementView }) {
       </div>
       <div>
         <b>{a.name}</b>
-        <div className="d">{a.description}</div>
+        <div className="d">{compact ? a.gameName : a.description}</div>
       </div>
       <div className="r">
-        <em>
-          {a.origin && <SourceIcon kind={a.origin} />}
-          <Link to={"/jogo/" + a.gameId}>{a.gameName}</Link>
-          {locked ? (
-            <Lock aria-label="Bloqueada" />
-          ) : (
-            " · " + relativeDay(a.unlockedAt!)
-          )}
-        </em>
+        {!compact && (
+          <em>
+            {!locked && a.origin && <SourceIcon kind={a.origin} />}
+            {showGame && <Link to={"/jogo/" + a.gameId}>{a.gameName}</Link>}
+            {locked ? (
+              <Lock className="lk" aria-label="Bloqueada" />
+            ) : (
+              showWhen &&
+              a.unlockedAt !== null &&
+              (showGame ? " · " : "") + relativeDay(a.unlockedAt)
+            )}
+          </em>
+        )}
         <span className={rarity.rare ? "rare" : ""}>{rarity.text}</span>
       </div>
     </div>

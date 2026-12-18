@@ -163,7 +163,7 @@ export type GamePatch = Partial<
     | "finished"
     | "rating"
     | "favoriteRank"
-  > & { steamAppid: number | null }
+  > & { steamAppid: number | null; exePath: string; sourceId: number }
 >;
 export type ProfilePatch = Partial<
   Pick<ProfileView, "name" | "avatar" | "banner" | "bio">

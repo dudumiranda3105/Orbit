@@ -1,4 +1,39 @@
-import type { AchievementView } from "./api";
+import type { AchievementView, SourceKind } from "./api";
+
+export function sourceLabel(kind: SourceKind | string): string {
+  switch (kind) {
+    case "steam":
+      return "Steam";
+    case "epic":
+      return "Epic";
+    case "gog":
+      return "GOG";
+    case "emu":
+      return "Emulador";
+    case "folder":
+    case "manual":
+      return "Sem loja";
+    default:
+      return kind;
+  }
+}
+
+export function capitalize(s: string): string {
+  return s ? s[0].toUpperCase() + s.slice(1) : s;
+}
+
+export function formatShortDate(ts: number, withYear = true): string {
+  const date = new Date(ts * 1000);
+  return date
+    .toLocaleDateString(
+      "pt-BR",
+      withYear
+        ? { day: "numeric", month: "short", year: "numeric" }
+        : { day: "numeric", month: "short" },
+    )
+    .replace(/\./g, "")
+    .replace(/ de /g, " ");
+}
 
 export function formatPct(pct: number) {
   return (

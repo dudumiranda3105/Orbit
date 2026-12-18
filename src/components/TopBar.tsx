@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, NavLink, useNavigate } from "react-router-dom";
+import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { MagnifyingGlass, GearSix } from "@phosphor-icons/react";
 import { home, listGames } from "../lib/api";
@@ -12,7 +12,8 @@ export function TopBar() {
   const [term, set] = useState(""),
     [idx, index] = useState(0);
   const ref = useRef<HTMLInputElement>(null),
-    navigate = useNavigate();
+    navigate = useNavigate(),
+    { pathname } = useLocation();
   const { data } = useQuery({ queryKey: ["home"], queryFn: home });
   const { data: games = [], error } = useQuery({
     queryKey: ["search"],
@@ -53,7 +54,12 @@ export function TopBar() {
         <NavLink to="/" end className={link}>
           Home
         </NavLink>
-        <NavLink to="/biblioteca" className={link}>
+        <NavLink
+          to="/biblioteca"
+          className={({ isActive }) =>
+            isActive || pathname.startsWith("/jogo/") ? "on" : ""
+          }
+        >
           Biblioteca
         </NavLink>
         <NavLink to="/conquistas" className={link}>

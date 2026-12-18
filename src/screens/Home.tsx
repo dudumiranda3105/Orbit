@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
 import { Play, DownloadSimple, GameController } from "@phosphor-icons/react";
@@ -11,9 +11,11 @@ import { AchievementRow } from "../components/AchievementRow";
 export function Banner({
   game: g,
   detail = false,
+  extra,
 }: {
   game: GameDetail;
   detail?: boolean;
+  extra?: ReactNode;
 }) {
   const [broken, setBroken] = useState(false);
   const install = !g.installed && g.sources.includes("steam");
@@ -37,20 +39,24 @@ export function Banner({
         ) : (
           <h1>{g.name}</h1>
         )}
-        <p>
-          {g.lastPlayed ? "Você jogou " + relativeDay(g.lastPlayed) + ". " : ""}
-          {g.complete
-            ? "Todas as conquistas desbloqueadas."
-            : left > 0
-              ? left === 1
-                ? "Falta 1 conquista pra completar."
-                : "Faltam " + left + " conquistas pra completar."
+        {!detail && (
+          <p>
+            {g.lastPlayed
+              ? "Você jogou " + relativeDay(g.lastPlayed) + ". "
               : ""}
-        </p>
+            {g.complete
+              ? "Todas as conquistas desbloqueadas."
+              : left > 0
+                ? left === 1
+                  ? "Falta 1 conquista pra completar."
+                  : "Faltam " + left + " conquistas pra completar."
+                : ""}
+          </p>
+        )}
         <div className="btns">
           {(g.installed || install) && (
             <button
-              className="btn white"
+              className={"btn " + (detail ? "acc" : "white")}
               disabled={play.isPending}
               onClick={() => play.mutate()}
             >
@@ -63,6 +69,7 @@ export function Banner({
               Ver conquistas
             </Link>
           )}
+          {extra}
         </div>
         {play.error && <div role="alert">{String(play.error)}</div>}
       </div>

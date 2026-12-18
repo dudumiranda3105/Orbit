@@ -5,7 +5,6 @@ import {
   Route,
   Navigate,
   useLocation,
-  useParams,
   Link,
 } from "react-router-dom";
 import {
@@ -22,8 +21,9 @@ import * as api from "./lib/api";
 import { TopBar } from "./components/TopBar";
 import { AchievementRow } from "./components/AchievementRow";
 import { Segmented } from "./components/Segmented";
-import { Home, Banner } from "./screens/Home";
+import { Home } from "./screens/Home";
 import { Library } from "./screens/Library";
+import { GameDetail } from "./screens/GameDetail";
 const client = new QueryClient({
   defaultOptions: {
     queries: { retry: false, staleTime: 30000, refetchOnWindowFocus: false },
@@ -55,7 +55,9 @@ function ThemeProvider({ children }: { children: ReactNode }) {
       root.style.setProperty("--accent", accent);
       root.style.setProperty(
         "--on-accent",
-        ["#ffffff", "#fff", "#10b981", "#f97316"].includes(accent.toLowerCase())
+        ["#ffffff", "#fff", "#f2f2f2", "#10b981", "#f97316"].includes(
+          accent.toLowerCase(),
+        )
           ? "#111"
           : "#fff",
       );
@@ -103,37 +105,13 @@ function Shell() {
       <Routes>
         <Route path="/" element={<Home />} />
         <Route path="/biblioteca" element={<Library />} />
-        <Route path="/jogo/:id" element={<Game />} />
+        <Route path="/jogo/:id" element={<GameDetail />} />
         <Route path="/conquistas" element={<Timeline />} />
         <Route path="/perfil" element={<Profile />} />
         <Route path="/configuracoes" element={<Settings />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </>
-  );
-}
-function Game() {
-  const id = Number(useParams().id);
-  const { data, error } = useQuery({
-    queryKey: ["game", id],
-    queryFn: () => api.getGame(id),
-  });
-  return data ? (
-    <main>
-      <Banner game={data} key={id} detail />
-      <section className="wrap">
-        <h2>Conquistas</h2>
-        {data.achievements.length ? (
-          data.achievements.map((a) => <AchievementRow key={a.id} ach={a} />)
-        ) : (
-          <p>Nenhuma conquista encontrada</p>
-        )}
-      </section>
-    </main>
-  ) : (
-    <main className="empty-page">
-      {error ? String(error) : "Carregando jogo…"}
-    </main>
   );
 }
 function Timeline() {

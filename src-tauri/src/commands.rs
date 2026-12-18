@@ -262,8 +262,20 @@ fn field<T: serde::de::DeserializeOwned>(patch: &Value, key: &str) -> AppResult<
 }
 #[tauri::command]
 pub fn update_game(state: App, id: i64, patch: Value) -> AppResult<()> {
+    update_game_inner(&state.db, id, patch)
+}
+fn update_game_inner(db: &Db, id: i64, patch: Value) -> AppResult<()> {
+    let fav: Option<Option<i64>> = field(&patch, "favoriteRank")?;
+    if let Some(Some(rank)) = fav {
+        db.conn().execute(
+            "UPDATE games SET favorite_rank = NULL WHERE favorite_rank = ?1 AND id != ?2",
+            rusqlite::params![rank, id],
+        )?;
+    }
+    let exe: Option<String> = field(&patch, "exePath")?;
+    let source_id: Option<i64> = field(&patch, "sourceId")?;
     games::update(
-        &state.db,
+        db,
         id,
         &games::GamePatch {
             name: field(&patch, "name")?,
@@ -274,9 +286,45 @@ pub fn update_game(state: App, id: i64, patch: Value) -> AppResult<()> {
             hidden: field(&patch, "hidden")?,
             finished: field(&patch, "finished")?,
             rating: field(&patch, "rating")?,
-            favorite_rank: field(&patch, "favoriteRank")?,
+            favorite_rank: fav,
         },
-    )
+    )?;
+    if let Some(exe_path) = exe {
+        let p = Path::new(&exe_path);
+        if !p
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+        {
+            return Err(err("Selecione um executável válido"));
+        }
+        let dir = p
+            .parent()
+            .map(|d| d.display().to_string())
+            .filter(|d| !d.is_empty());
+        let sources = games::sources_of(db, id)?;
+        let target = source_id
+            .and_then(|sid| sources.iter().find(|s| s.id == sid))
+            .or_else(|| {
+                sources
+                    .iter()
+                    .find(|s| matches!(s.kind.as_str(), "manual" | "folder" | "gog"))
+            })
+            .or_else(|| sources.iter().find(|s| s.kind != "emu"));
+        if let Some(src) = target {
+            db.conn().execute(
+                "UPDATE sources SET exe_path = ?1, install_dir = COALESCE(?2, install_dir), installed = 1 WHERE id = ?3",
+                rusqlite::params![exe_path, dir, src.id],
+            )?;
+        } else {
+            let g = games::get(db, id)?;
+            let mut src = games::NewSource::new("manual", &exe_path.to_lowercase(), &g.name);
+            src.game_id = Some(id);
+            src.exe_path = Some(exe_path);
+            src.install_dir = dir;
+            games::upsert_source(db, &src)?;
+        }
+    }
+    Ok(())
 }
 #[tauri::command]
 pub fn split_source(state: App, source_id: i64) -> AppResult<i64> {
@@ -864,5 +912,21 @@ mod tests {
         let patch = json!({"rating":null});
         assert_eq!(field::<Option<i64>>(&patch, "rating").unwrap(), Some(None));
         assert_eq!(field::<Option<i64>>(&patch, "favoriteRank").unwrap(), None);
+    }
+    #[test]
+    fn update_game_reassigns_favorite_rank_and_updates_exe() {
+        let db = Db::open_in_memory().unwrap();
+        games::upsert_source(&db, &games::NewSource::new("manual", "a", "Jogo A")).unwrap();
+        games::upsert_source(&db, &games::NewSource::new("manual", "b", "Jogo B")).unwrap();
+        let all = games::list(&db, &games::GameFilter::default()).unwrap();
+        let (a, b) = (all[0].id, all[1].id);
+        update_game_inner(&db, a, json!({"favoriteRank": 1})).unwrap();
+        update_game_inner(&db, b, json!({"favoriteRank": 1})).unwrap();
+        assert_eq!(games::get(&db, a).unwrap().favorite_rank, None);
+        assert_eq!(games::get(&db, b).unwrap().favorite_rank, Some(1));
+        update_game_inner(&db, a, json!({"exePath": "D:\\Jogos\\A\\game.exe"})).unwrap();
+        let src = &games::sources_of(&db, a).unwrap()[0];
+        assert_eq!(src.exe_path.as_deref(), Some("D:\\Jogos\\A\\game.exe"));
+        assert_eq!(src.install_dir.as_deref(), Some("D:\\Jogos\\A"));
     }
 }
