@@ -6,6 +6,7 @@ export interface GameCard {
   cover: string | null;
   sources: SourceKind[];
   installed: boolean;
+  hidden: boolean;
   minutes: number;
   unlocked: number;
   total: number;
@@ -208,7 +209,9 @@ export const setSetup = (items: SetupItem[]) =>
 export const getStats = () => invoke<StatsView>("get_stats");
 export const getSettings = () => invoke<Settings>("get_settings");
 export const setSettings = (patch: Partial<Settings>) =>
-  invoke<void>("set_settings", { patch });
+  invoke<void>("set_settings", { patch }).then(() => {
+    window.dispatchEvent(new Event("orbit-settings"));
+  });
 export const setSecret = (
   key: "steamApiKey" | "steamGridDbKey",
   value: string,

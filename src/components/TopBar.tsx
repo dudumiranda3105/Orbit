@@ -1,0 +1,129 @@
+import { useEffect, useRef, useState } from "react";
+import { Link, NavLink, useNavigate } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
+import { MagnifyingGlass, GearSix } from "@phosphor-icons/react";
+import { home, listGames } from "../lib/api";
+import { formatCount } from "../lib/format";
+import { background } from "../lib/media";
+import logo from "../assets/logo.png";
+const norm = (s: string) =>
+  s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+export function TopBar() {
+  const [term, set] = useState(""),
+    [idx, index] = useState(0);
+  const ref = useRef<HTMLInputElement>(null),
+    navigate = useNavigate();
+  const { data } = useQuery({ queryKey: ["home"], queryFn: home });
+  const { data: games = [], error } = useQuery({
+    queryKey: ["search"],
+    queryFn: () =>
+      listGames({ sort: "name", installedOnly: false, includeHidden: false }),
+    enabled: !!term.trim(),
+  });
+  const results = games
+    .filter((g) => norm(g.name).includes(norm(term.trim())))
+    .slice(0, 7);
+  useEffect(() => {
+    function key(e: KeyboardEvent) {
+      if (
+        e.ctrlKey &&
+        e.key.toLowerCase() === "k" &&
+        !document.querySelector("dialog[open]")
+      ) {
+        e.preventDefault();
+        ref.current?.focus();
+        ref.current?.select();
+      }
+    }
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, []);
+  const link = ({ isActive }: { isActive: boolean }) => (isActive ? "on" : "");
+  function go(id: number) {
+    navigate("/jogo/" + id);
+    set("");
+    ref.current?.blur();
+  }
+  return (
+    <header>
+      <Link to="/">
+        <img className="logo" src={logo} alt="Orbit" />
+      </Link>
+      <nav>
+        <NavLink to="/" end className={link}>
+          Home
+        </NavLink>
+        <NavLink to="/biblioteca" className={link}>
+          Biblioteca
+        </NavLink>
+        <NavLink to="/conquistas" className={link}>
+          Conquistas
+        </NavLink>
+      </nav>
+      <div
+        className="search"
+        onBlur={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget)) set("");
+        }}
+      >
+        <MagnifyingGlass size={18} />
+        <input
+          aria-label="Buscar jogo"
+          placeholder="Buscar jogo"
+          ref={ref}
+          value={term}
+          onChange={(e) => {
+            set(e.target.value);
+            index(0);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              set("");
+              ref.current?.blur();
+            }
+            if (e.key === "Enter" && results[idx]) go(results[idx].id);
+            if (
+              e.key.startsWith("Arrow") &&
+              results.length &&
+              ["ArrowUp", "ArrowDown"].includes(e.key)
+            ) {
+              e.preventDefault();
+              index(
+                (idx + (e.key === "ArrowDown" ? 1 : -1) + results.length) %
+                  results.length,
+              );
+            }
+          }}
+        />
+        <kbd>Ctrl K</kbd>
+        {term.trim() && (
+          <div className="results">
+            {results.map((g, i) => (
+              <button
+                key={g.id}
+                className={i === idx ? "selected" : ""}
+                onClick={() => go(g.id)}
+              >
+                {g.name}
+              </button>
+            ))}
+            {!results.length &&
+              (error ? "Falha na busca" : "Nenhum jogo encontrado")}
+          </div>
+        )}
+      </div>
+      <Link className="gear" aria-label="Configurações" to="/configuracoes">
+        <GearSix />
+      </Link>
+      <Link className="me" to="/perfil">
+        <div className="av" style={background(data?.card.avatar)}>
+          {!data?.card.avatar && data?.card.name[0]}
+        </div>
+        <div>
+          <b>{data?.card.name || "Jogador"}</b>
+          <span>{formatCount(data?.card.achievements ?? 0)} conquistas</span>
+        </div>
+      </Link>
+    </header>
+  );
+}

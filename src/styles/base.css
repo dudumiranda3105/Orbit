@@ -1,8 +1,17 @@
 @import "./tokens.css";
+@import "./orbit.css";
 
-* { box-sizing: border-box; margin: 0; padding: 0; }
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
 
-html, body, #root { min-height: 100vh; }
+html,
+body,
+#root {
+  min-height: 100vh;
+}
 
 body {
   background: var(--bg);
@@ -12,11 +21,21 @@ body {
   overflow-x: hidden;
 }
 
-h1, h2, h3, h4, .num, nav, .btn, .tab, .seg {
+h1,
+h2,
+h3,
+h4,
+.num,
+nav,
+.btn,
+.tab,
+.seg {
   font-family: var(--head), sans-serif;
 }
 
-a { cursor: pointer; }
+a {
+  cursor: pointer;
+}
 
 button {
   font: inherit;
@@ -24,15 +43,4 @@ button {
   background: none;
   border: 0;
   cursor: pointer;
-}
-
-.splash {
-  min-height: 100vh;
-  display: grid;
-  place-items: center;
-}
-
-.splash img {
-  width: 120px;
-  filter: var(--logo);
 }

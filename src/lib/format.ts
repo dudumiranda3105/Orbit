@@ -22,3 +22,27 @@ export function rarityLabel(
     rare,
   };
 }
+export function formatHours(minutes: number) {
+  return minutes < 60
+    ? minutes + " min"
+    : formatCount(Math.floor(minutes / 60)) + " h";
+}
+export function formatCount(n: number, short = false) {
+  return short && n >= 1000
+    ? (n / 1000).toLocaleString("pt-BR", { maximumFractionDigits: 1 }) + " mil"
+    : n.toLocaleString("pt-BR");
+}
+export function relativeDay(ts: number, now = Date.now() / 1000) {
+  const date = new Date(ts * 1000),
+    today = new Date(now * 1000);
+  if (date.toDateString() === today.toDateString()) return "hoje";
+  today.setDate(today.getDate() - 1);
+  if (date.toDateString() === today.toDateString()) return "ontem";
+  return date
+    .toLocaleDateString("pt-BR", {
+      weekday: "long",
+      day: "numeric",
+      month: "long",
+    })
+    .replace("-feira", "");
+}

@@ -1,4 +1,4 @@
-import { GameController, Folder, Desktop } from "@phosphor-icons/react";
+import { GameController, FolderSimple } from "@phosphor-icons/react";
 import { siSteam, siEpicgames, siGogdotcom } from "simple-icons";
 import type { SourceKind } from "../lib/api";
 
@@ -10,7 +10,11 @@ export function SourceIcon({
   size?: number;
 }) {
   if (kind === "emu" || kind === "folder" || kind === "manual") {
-    const Icon = { emu: GameController, folder: Folder, manual: Desktop }[kind];
+    const Icon = {
+      emu: GameController,
+      folder: FolderSimple,
+      manual: FolderSimple,
+    }[kind];
     return (
       <Icon
         size={size}

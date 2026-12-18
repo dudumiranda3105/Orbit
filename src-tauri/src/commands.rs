@@ -117,6 +117,7 @@ pub struct GameCard {
     cover: Option<String>,
     sources: Vec<String>,
     installed: bool,
+    hidden: bool,
     minutes: i64,
     unlocked: i64,
     total: i64,
@@ -148,6 +149,7 @@ fn card(db: &Db, g: &games::GameRow) -> AppResult<GameCard> {
             .or_else(|| g.steam_appid.map(|id| artwork::steam_art(id as u32).cover)),
         sources: sources.into_iter().map(|s| s.kind).collect(),
         installed,
+        hidden: g.hidden,
         minutes: games::minutes(db, g.id)?,
         total,
         unlocked,
@@ -166,7 +168,10 @@ fn cards(db: &Db, f: Filter) -> AppResult<Vec<GameCard>> {
     )? {
         let c = card(db, &g)?;
         if (!f.installed_only || c.installed)
-            && f.source.as_ref().is_none_or(|s| c.sources.contains(s))
+            && f.source.as_ref().is_none_or(|s| {
+                c.sources.contains(s)
+                    || (s == "folder" && c.sources.iter().any(|kind| kind == "manual"))
+            })
         {
             list.push(c);
         }
@@ -618,9 +623,18 @@ pub async fn inspect_exe(path: String) -> AppResult<Value> {
     let dir = parent(&path)?;
     let name = scan::suggest_name(dir);
     let (appid, schema) = emu::local_schema(dir).unwrap_or_default();
-    let found=emu::find_near_game(dir).into_iter().next().map(|s|json!({"emulator":s.emulator.label(),"count":schema.len().max(emu::read_unlocks(&s).unwrap_or_default().len()),"appid":s.appid}));
+    let save = emu::find_near_game(dir)
+        .into_iter()
+        .find(|s| appid.is_none_or(|id| id == s.appid));
+    let found = save.as_ref().map(|s| {
+        json!({
+            "emulator":s.emulator.label(),
+            "count":schema.len().max(emu::read_unlocks(s).unwrap_or_default().len()),
+            "appid":s.appid
+        })
+    });
     let mut covers = search_covers(name.clone()).await.unwrap_or_default();
-    if let Some(id) = appid {
+    if let Some(id) = appid.or_else(|| save.map(|s| s.appid)) {
         covers.insert(0, artwork::steam_art(id).cover);
     }
     Ok(json!({"suggestedName":name,"covers":covers,"emu":found}))
@@ -651,7 +665,21 @@ pub fn add_manual_game(state: App, game: ManualGame) -> AppResult<i64> {
     let mut src = games::NewSource::new("manual", &game.exe_path.to_lowercase(), &game.name);
     src.install_dir = Some(dir.display().to_string());
     src.exe_path = Some(game.exe_path.clone());
-    let (game_id, _) = merge::attach(&state.db, src, &game.name, game.appid.or(id))?;
+    let mut appid = game.appid.or(id);
+    let mut watch = game.achievements_dir;
+    if let Some(path) = &watch {
+        let saves = emu::discover(Path::new(path));
+        if let [save] = saves.as_slice() {
+            appid = appid.or(Some(save.appid));
+        }
+    } else if let Some(save) = emu::find_near_game(dir)
+        .into_iter()
+        .find(|s| appid.is_none_or(|id| id == s.appid))
+    {
+        appid = Some(save.appid);
+        watch = save.file.parent().map(|p| p.display().to_string());
+    }
+    let (game_id, _) = merge::attach(&state.db, src, &game.name, appid)?;
     achievements::upsert_schema(&state.db, game_id, &schema)?;
     if game.cover.is_some() {
         games::update(
@@ -663,7 +691,7 @@ pub fn add_manual_game(state: App, game: ManualGame) -> AppResult<i64> {
             },
         )?;
     }
-    if let Some(path) = game.achievements_dir {
+    if let Some(path) = watch {
         add_folder(state, "achievements".into(), path)?;
     }
     Ok(game_id)
@@ -791,6 +819,28 @@ mod tests {
     #[test]
     fn account_status_reports_missing_steam_key() {
         assert_eq!(steam_status(false, None, 0)["state"], "missing_key");
+    }
+    #[test]
+    fn storeless_filter_includes_manual_games_and_reports_hidden_state() {
+        let db = Db::open_in_memory().unwrap();
+        for kind in ["manual", "folder", "steam"] {
+            games::upsert_source(&db, &games::NewSource::new(kind, kind, kind)).unwrap();
+        }
+        db.conn()
+            .execute("UPDATE games SET hidden=1 WHERE name='manual'", [])
+            .unwrap();
+        let mut filter = Filter {
+            source: Some("folder".into()),
+            ..Default::default()
+        };
+        filter.include_hidden = true;
+        let list = cards(&db, filter).unwrap();
+        assert_eq!(list.len(), 2);
+        assert!(list.iter().any(|g| g.hidden && g.name == "manual"));
+        assert!(!cards(&db, Filter::default())
+            .unwrap()
+            .iter()
+            .any(|g| g.hidden));
     }
     #[test]
     fn home_uses_steam_activity_without_inventing_local_sessions() {
