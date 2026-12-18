@@ -68,8 +68,10 @@ fn reveal(app: &AppHandle) {
 fn unlocked(app: &AppHandle, events: Vec<watcher::NewUnlock>) -> AppResult<()> {
     let state = app.state::<Runtime>();
     let db = state.db.clone();
-    let prefs = commands::prefs(&db)?;
+    // Sem preferências o aviso falha, mas os desbloqueios ainda são marcados como notificados.
+    let prefs = commands::prefs(&db).map_err(|e| AppError::Parse(e.to_string()));
     watcher::deliver(&db, events, |notice| {
+        let prefs = prefs.as_ref().map_err(|e| AppError::Parse(e.to_string()))?;
         let a = match notice {
             watcher::Notice::One(a) => {
                 let _ = app.emit("unlock", a);
@@ -78,7 +80,7 @@ fn unlocked(app: &AppHandle, events: Vec<watcher::NewUnlock>) -> AppResult<()> {
             watcher::Notice::Group { game_name, count } => toast::grouped(game_name, *count),
         };
         let _ = app.emit("library-changed", ());
-        toast::show(app, &a, &prefs)
+        toast::show(app, &a, prefs)
     })
 }
 fn background(handle: AppHandle) {
@@ -86,18 +88,20 @@ fn background(handle: AppHandle) {
     let db = state.db.clone();
     tracker::run_tracker(db.clone(), handle.clone());
     tauri::async_runtime::spawn(async move {
-        let callback = handle.clone();
-        // O observador existe mesmo se alguma pasta falhar, para pastas novas funcionarem depois.
+        // O observador já existe (criado no setup); aqui só entram as pastas salvas.
         let paths = commands::watch_paths(&db).unwrap_or_else(|e| {
             eprintln!("Orbit: {e}");
             vec![]
         });
-        let w = watcher::AchievementWatcher::start(db.clone(), paths, move |events| {
-            if let Err(e) = unlocked(&callback, events) {
-                eprintln!("Orbit: {e}");
-            }
-        });
-        *handle.state::<Runtime>().watcher.lock().unwrap() = Some(w);
+        if let Some(w) = handle
+            .state::<Runtime>()
+            .watcher
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+        {
+            w.set_folders(paths);
+        }
         if let Err(e) = commands::synchronize(handle.clone(), true).await {
             eprintln!("Orbit: {e}");
         }
@@ -162,9 +166,16 @@ pub fn run() {
             std::fs::create_dir_all(&dir)?;
             let db = Arc::new(db::Db::open(&dir.join("orbit.db"))?);
             let s = commands::prefs(&db)?;
+            let callback = app.handle().clone();
+            // Criado vazio já aqui: pastas adicionadas antes do segundo plano começar não se perdem.
+            let w = watcher::AchievementWatcher::new(db.clone(), move |events| {
+                if let Err(e) = unlocked(&callback, events) {
+                    eprintln!("Orbit: {e}");
+                }
+            });
             app.manage(Runtime {
                 db,
-                watcher: Mutex::new(None),
+                watcher: Mutex::new(Some(w)),
                 playing: Mutex::new(vec![]),
                 syncing: tokio::sync::Mutex::new(()),
             });

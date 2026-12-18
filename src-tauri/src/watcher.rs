@@ -134,16 +134,26 @@ pub fn deliver(
             .into_iter()
             .filter(|a| ids.contains(&a.id) && !a.notified)
             .collect();
+        // Erro ao montar o aviso de um jogo não pode perder os outros jogos do lote.
         let notices = if rows.len() > GROUP_ABOVE {
-            let game_name = games::get(db, game_id)?.name;
-            vec![Notice::Group {
-                game_name,
-                count: rows.len(),
-            }]
+            games::get(db, game_id)
+                .map(|g| {
+                    vec![Notice::Group {
+                        game_name: g.name,
+                        count: rows.len(),
+                    }]
+                })
+                .map_err(|e| eprintln!("Orbit: {e}"))
+                .unwrap_or_default()
         } else {
             rows.iter()
-                .map(|r| commands::view(db, r.clone()).map(Notice::One))
-                .collect::<AppResult<Vec<_>>>()?
+                .filter_map(|r| {
+                    commands::view(db, r.clone())
+                        .map(Notice::One)
+                        .map_err(|e| eprintln!("Orbit: {e}"))
+                        .ok()
+                })
+                .collect()
         };
         for n in &notices {
             if let Err(e) = show(n) {
@@ -151,7 +161,9 @@ pub fn deliver(
             }
         }
         for r in rows {
-            achievements::mark_notified(db, r.id)?;
+            if let Err(e) = achievements::mark_notified(db, r.id) {
+                eprintln!("Orbit: {e}");
+            }
         }
     }
     Ok(())
@@ -164,6 +176,7 @@ pub struct AchievementWatcher {
     db: Arc<Db>,
     callback: Handler,
     active: HashMap<PathBuf, Watch>,
+    errors: HashMap<PathBuf, String>,
 }
 fn observe(db: &Db, root: &Path, callback: &Handler) -> AppResult<()> {
     let baseline = !settings::get::<bool>(db, &baseline_key(db, root)?)?.unwrap_or(false);
@@ -174,33 +187,44 @@ fn observe(db: &Db, root: &Path, callback: &Handler) -> AppResult<()> {
     Ok(())
 }
 impl AchievementWatcher {
+    /// Observador sem pastas; `set_folders` as acrescenta depois.
+    pub fn new(db: Arc<Db>, on_unlock: impl Fn(Vec<NewUnlock>) + Send + Sync + 'static) -> Self {
+        Self {
+            db,
+            callback: Arc::new(on_unlock),
+            active: HashMap::new(),
+            errors: HashMap::new(),
+        }
+    }
+    #[cfg(test)]
     pub fn start(
         db: Arc<Db>,
         folders: Vec<PathBuf>,
         on_unlock: impl Fn(Vec<NewUnlock>) + Send + Sync + 'static,
     ) -> Self {
-        let mut watcher = Self {
-            db,
-            callback: Arc::new(on_unlock),
-            active: HashMap::new(),
-        };
-        // Uma pasta ruim não derruba o observador: as boas continuam sendo vigiadas.
-        if let Err(e) = watcher.set_folders(folders) {
-            eprintln!("Orbit: {e}");
-        }
+        let mut watcher = Self::new(db, on_unlock);
+        watcher.set_folders(folders);
         watcher
     }
-    /// Observa todas as pastas que der. Devolve o primeiro erro só depois de tentar todas.
-    pub fn set_folders(&mut self, folders: Vec<PathBuf>) -> AppResult<()> {
+    /// Observa todas as pastas que der. Uma pasta ruim não atrapalha as outras: o erro fica
+    /// guardado por pasta (`error_for`) para a interface mostrar.
+    pub fn set_folders(&mut self, folders: Vec<PathBuf>) {
         self.active.retain(|p, _| folders.contains(p));
-        let mut first_error = None;
+        self.errors.retain(|p, _| folders.contains(p));
         for path in folders {
-            if let Err(e) = self.add_folder(path) {
-                eprintln!("Orbit: {e}");
-                first_error.get_or_insert(e);
+            match self.add_folder(path.clone()) {
+                Ok(()) => {
+                    self.errors.remove(&path);
+                }
+                Err(e) => {
+                    eprintln!("Orbit: {e}");
+                    self.errors.insert(path, e.to_string());
+                }
             }
         }
-        first_error.map_or(Ok(()), Err)
+    }
+    pub fn error_for(&self, path: &Path) -> Option<&str> {
+        self.errors.get(path).map(String::as_str)
     }
     fn add_folder(&mut self, path: PathBuf) -> AppResult<()> {
         {
@@ -296,7 +320,7 @@ mod tests {
         fs::write(f, NEW).unwrap();
         rx.recv_timeout(Duration::from_secs(6)).unwrap();
         assert!(rx.recv_timeout(Duration::from_secs(2)).is_err());
-        w.set_folders(vec![]).unwrap();
+        w.set_folders(vec![]);
     }
     #[test]
     fn bad_folder_does_not_stop_the_others() {
@@ -304,8 +328,53 @@ mod tests {
         let missing = r.path().join("nao-existe");
         let mut w = AchievementWatcher::start(db, vec![missing.clone(), r.path().into()], |_| {});
         assert!(w.active.contains_key(r.path()));
-        assert!(w.set_folders(vec![missing, r.path().into()]).is_err());
+        assert!(w.error_for(&missing).is_some());
+        assert!(w.error_for(r.path()).is_none());
+        w.set_folders(vec![missing.clone(), r.path().into()]);
+        assert!(w.error_for(&missing).is_some());
         assert!(w.active.contains_key(r.path()));
+        w.set_folders(vec![r.path().into()]);
+        assert!(w.error_for(&missing).is_none());
+    }
+    #[test]
+    fn empty_watcher_picks_up_folders_added_later() {
+        let (db, r, _) = fixture();
+        let mut w = AchievementWatcher::new(db, |_| {});
+        assert!(w.active.is_empty());
+        w.set_folders(vec![r.path().into()]);
+        assert!(w.active.contains_key(r.path()));
+    }
+    #[test]
+    fn one_failing_game_does_not_lose_the_rest_of_the_batch() {
+        let (db, _r, events) = five_unlocks();
+        let other = db
+            .conn()
+            .query_row("SELECT game_id FROM achievements LIMIT 1", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap();
+        db.conn()
+            .execute_batch(&format!(
+                "INSERT INTO games(id,name,norm_name) VALUES(900,'Outro','outro');
+                 INSERT INTO achievements(id,game_id,api_name,name) VALUES(900,900,'z','z');
+                 INSERT INTO unlocks(achievement_id,unlocked_at,origin,notified) VALUES(900,1,'emu',0);
+                 PRAGMA foreign_keys=OFF;
+                 DELETE FROM games WHERE id={other};"
+            ))
+            .unwrap();
+        let mut batch = events;
+        batch.push(NewUnlock {
+            game_id: 900,
+            achievement_id: 900,
+        });
+        let mut shown = 0;
+        deliver(&db, batch, |_| {
+            shown += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(shown, 1);
+        assert_eq!(notified(&db), 6);
     }
     #[test]
     fn zero_timestamp_skips_only_that_entry() {

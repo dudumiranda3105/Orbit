@@ -67,6 +67,18 @@ fn visible(win: &tauri::WebviewWindow, show: bool, token: u64) -> AppResult<()> 
     })
     .map_err(err)
 }
+const CARD_SECS: u64 = 6;
+static NEXT_FREE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+/// Quanto esperar para exibir um cartão sem cobrir o anterior; reserva o próximo espaço livre.
+fn schedule(
+    free: &mut std::time::Instant,
+    now: std::time::Instant,
+    card: std::time::Duration,
+) -> std::time::Duration {
+    let start = (*free).max(now);
+    *free = start + card;
+    start - now
+}
 pub fn show(app: &AppHandle, ach: &AchievementView, s: &Settings) -> AppResult<()> {
     if s.notify_windows {
         if let Err(e) = app
@@ -90,6 +102,27 @@ pub fn show(app: &AppHandle, ach: &AchievementView, s: &Settings) -> AppResult<(
     if !s.notify_card && !s.notify_sound {
         return Ok(());
     }
+    let now = std::time::Instant::now();
+    let delay = {
+        let mut free = NEXT_FREE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut at = free.unwrap_or(now);
+        let d = schedule(&mut at, now, std::time::Duration::from_secs(CARD_SECS));
+        *free = Some(at);
+        d
+    };
+    if delay.is_zero() {
+        return present(app, ach, s);
+    }
+    let (app, ach, s) = (app.clone(), ach.clone(), s.clone());
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(delay).await;
+        if let Err(e) = present(&app, &ach, &s) {
+            eprintln!("Orbit: {e}");
+        }
+    });
+    Ok(())
+}
+fn present(app: &AppHandle, ach: &AchievementView, s: &Settings) -> AppResult<()> {
     let win = app
         .get_webview_window("toast")
         .ok_or_else(|| err("Janela de aviso ausente"))?;
@@ -124,7 +157,7 @@ pub fn show(app: &AppHandle, ach: &AchievementView, s: &Settings) -> AppResult<(
     )
     .map_err(err)?;
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+        tokio::time::sleep(std::time::Duration::from_secs(CARD_SECS)).await;
         if GENERATION.load(Ordering::SeqCst) == token {
             let _ = visible(&win, false, token);
         }
@@ -134,6 +167,17 @@ pub fn show(app: &AppHandle, ach: &AchievementView, s: &Settings) -> AppResult<(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cards_are_queued_one_after_another() {
+        let t0 = std::time::Instant::now();
+        let mut free = t0;
+        let d = std::time::Duration::from_secs(6);
+        assert_eq!(schedule(&mut free, t0, d), std::time::Duration::ZERO);
+        assert_eq!(schedule(&mut free, t0, d), d);
+        assert_eq!(schedule(&mut free, t0, d), d * 2);
+        let later = t0 + d * 10;
+        assert_eq!(schedule(&mut free, later, d), std::time::Duration::ZERO);
+    }
     #[test]
     fn grouped_notice_names_count_and_game() {
         let g = grouped("Jogo", 7);

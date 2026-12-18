@@ -733,11 +733,15 @@ pub fn watch_paths(db: &Db) -> AppResult<Vec<std::path::PathBuf>> {
         .map(|f| f.path.into())
         .collect())
 }
+/// Erro de uma pasta fica no observador (aparece em `list_folders`) e não faz a ação, já salva, falhar.
 fn reload(state: &Runtime) -> AppResult<()> {
-    if let Some(w) = state.watcher.lock().unwrap().as_mut() {
-        w.set_folders(watch_paths(&state.db)?)?;
+    if let Some(w) = state.watcher.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        w.set_folders(watch_paths(&state.db)?);
     }
     Ok(())
+}
+fn watch_summary(count: usize, error: Option<&str>) -> String {
+    error.map_or_else(|| format!("{count} arquivos"), String::from)
 }
 /// Uma pasta com erro de leitura mostra o aviso na própria linha, sem esconder as outras.
 fn folder_summary(count: AppResult<usize>, noun: &str) -> String {
@@ -762,7 +766,9 @@ pub fn list_folders(state: App) -> AppResult<Vec<Value>> {
             } else if kind == "games" {
                 folder_summary(scan::scan_games_folder(path).map(|g| g.len()), "jogos")
             } else {
-                folder_summary(Ok(emu::discover(path).len()), "arquivos")
+                let watcher = state.watcher.lock().unwrap_or_else(|e| e.into_inner());
+                let error = watcher.as_ref().and_then(|w| w.error_for(path));
+                watch_summary(emu::discover(path).len(), error)
             };
             list.push(
                 json!({"id":f.id,"kind":kind,"path":f.path,"enabled":f.enabled,"summary":summary}),
@@ -1230,6 +1236,14 @@ mod tests {
         update_game_inner(&db, a, json!({"favoriteRank": 1})).unwrap();
         assert!(update_game_inner(&db, 9999, json!({"favoriteRank": 1})).is_err());
         assert_eq!(games::get(&db, a).unwrap().favorite_rank, Some(1));
+    }
+    #[test]
+    fn achievements_folder_shows_the_watcher_error() {
+        assert_eq!(watch_summary(4, None), "4 arquivos");
+        assert_eq!(
+            watch_summary(4, Some("Erro ao observar pasta")),
+            "Erro ao observar pasta"
+        );
     }
     #[test]
     fn folder_summary_survives_a_scan_error() {

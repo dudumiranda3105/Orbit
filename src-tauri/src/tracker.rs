@@ -86,7 +86,11 @@ struct Active {
     source: i64,
     start: i64,
     last: i64,
+    /// `last` do último checkpoint gravado (`i64::MAX` = parar de gravar).
+    saved: i64,
 }
+/// Intervalo mínimo entre checkpoints de uma sessão.
+const CHECKPOINT_SECS: i64 = 30;
 /// Segundos sem ver o processo antes de encerrar a sessão. Cobre a troca launcher -> jogo (Ubisoft,
 /// EA etc. demoram) e é independente do intervalo de 5 s do tracker.
 const GRACE_SECS: i64 = 30;
@@ -117,6 +121,7 @@ impl SessionTracker {
                     source,
                     start: now,
                     last: now,
+                    saved: now,
                 }
             });
             a.last = now;
@@ -141,12 +146,25 @@ impl SessionTracker {
         events
     }
     /// Sessões em andamento que já valem registro: (jogo, origem, início, último visto).
-    pub fn checkpoints(&self) -> Vec<(i64, i64, i64, i64)> {
-        self.active
-            .iter()
-            .filter(|(_, a)| a.last - a.start >= MIN_SECS)
-            .map(|(&id, a)| (id, a.source, a.start, a.last))
-            .collect()
+    /// No máximo a cada 30 s por sessão, e só se `last` andou.
+    pub fn checkpoints(&mut self) -> Vec<(i64, i64, i64, i64)> {
+        let mut out = vec![];
+        for (&id, a) in self.active.iter_mut() {
+            if a.last - a.start >= MIN_SECS
+                && a.saved != i64::MAX
+                && a.last - a.saved >= CHECKPOINT_SECS
+            {
+                a.saved = a.last;
+                out.push((id, a.source, a.start, a.last));
+            }
+        }
+        out
+    }
+    /// Para de gravar checkpoints dessa sessão (jogo ou origem apagados no meio dela).
+    pub fn stop_checkpoints(&mut self, game_id: i64) {
+        if let Some(a) = self.active.get_mut(&game_id) {
+            a.saved = i64::MAX;
+        }
     }
 }
 fn directories(db: &Db) -> AppResult<Vec<GameDir>> {
@@ -218,6 +236,7 @@ pub fn run_tracker(db: Arc<Db>, app: tauri::AppHandle) -> tauri::async_runtime::
             for (game_id, source, start, last) in tracker.checkpoints() {
                 if let Err(e) = sessions::checkpoint(&db, game_id, Some(source), start, last) {
                     eprintln!("Orbit: {e}");
+                    tracker.stop_checkpoints(game_id);
                 }
             }
             *app.state::<crate::commands::Runtime>()
@@ -393,6 +412,21 @@ mod tests {
         assert!(t.checkpoints().is_empty());
         t.tick(65, &p);
         assert_eq!(t.checkpoints(), vec![(1, 2, 0, 65)]);
+    }
+    #[test]
+    fn checkpoints_are_throttled_to_every_30s_and_can_be_stopped() {
+        let mut t = SessionTracker::new(dirs());
+        let p = ["c:/ação/game.exe".into()];
+        t.tick(0, &p);
+        t.tick(65, &p);
+        assert_eq!(t.checkpoints().len(), 1);
+        t.tick(70, &p);
+        assert!(t.checkpoints().is_empty());
+        t.tick(100, &p);
+        assert_eq!(t.checkpoints(), vec![(1, 2, 0, 100)]);
+        t.tick(140, &p);
+        t.stop_checkpoints(1);
+        assert!(t.checkpoints().is_empty());
     }
     #[test]
     fn short_session_is_dropped() {
