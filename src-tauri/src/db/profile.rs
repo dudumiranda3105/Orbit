@@ -1,6 +1,7 @@
 use super::Db;
 use crate::AppResult;
-use rusqlite::params;
+use rusqlite::types::Value;
+use rusqlite::{params, params_from_iter};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SetupItem {
@@ -40,17 +41,19 @@ pub fn get(db: &Db) -> AppResult<ProfileRow> {
     Ok(ProfileRow { name, avatar, banner, bio, setup })
 }
 
+/// Altera só os campos informados, num único UPDATE.
 pub fn update(db: &Db, p: &ProfilePatch) -> AppResult<()> {
-    let cur = get(db)?;
-    db.conn().execute(
-        "UPDATE profile SET name = ?1, avatar = ?2, banner = ?3, bio = ?4 WHERE id = 1",
-        params![
-            p.name.clone().unwrap_or(cur.name),
-            p.avatar.clone().unwrap_or(cur.avatar),
-            p.banner.clone().unwrap_or(cur.banner),
-            p.bio.clone().unwrap_or(cur.bio),
-        ],
-    )?;
+    let mut sets: Vec<&str> = Vec::new();
+    let mut vals: Vec<Value> = Vec::new();
+    if let Some(v) = &p.name { sets.push("name = ?"); vals.push(v.clone().into()); }
+    if let Some(v) = &p.avatar { sets.push("avatar = ?"); vals.push(v.clone().into()); }
+    if let Some(v) = &p.banner { sets.push("banner = ?"); vals.push(v.clone().into()); }
+    if let Some(v) = &p.bio { sets.push("bio = ?"); vals.push(v.clone().into()); }
+    if sets.is_empty() {
+        return Ok(());
+    }
+    let sql = format!("UPDATE profile SET {} WHERE id = 1", sets.join(", "));
+    db.conn().execute(&sql, params_from_iter(vals))?;
     Ok(())
 }
 
@@ -96,6 +99,17 @@ mod tests {
         assert_eq!(p.avatar.as_deref(), Some("a.png"));
         update(&db, &ProfilePatch { avatar: Some(None), ..Default::default() }).unwrap();
         assert_eq!(get(&db).unwrap().avatar, None);
+    }
+
+    #[test]
+    fn update_only_touches_given_fields() {
+        let db = Db::open_in_memory().unwrap();
+        let patch = ProfilePatch { bio: Some("nova".into()), ..Default::default() };
+        db.conn().execute("UPDATE profile SET name = 'Outro' WHERE id = 1", []).unwrap();
+        update(&db, &patch).unwrap();
+        let p = get(&db).unwrap();
+        assert_eq!(p.bio, "nova");
+        assert_eq!(p.name, "Outro");
     }
 
     #[test]

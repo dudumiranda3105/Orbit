@@ -1,6 +1,7 @@
 use super::Db;
 use crate::{AppError, AppResult};
-use rusqlite::{params, OptionalExtension, Row};
+use rusqlite::types::Value;
+use rusqlite::{params, params_from_iter, OptionalExtension, Row};
 
 fn fold(c: char) -> Option<char> {
     let base = match c {
@@ -193,26 +194,36 @@ pub fn get(db: &Db, id: i64) -> AppResult<GameRow> {
         .ok_or_else(|| AppError::NotFound(format!("jogo {id}")))
 }
 
+/// Altera só os campos informados, num único UPDATE (sem ler antes, para não perder escritas de outras threads).
 pub fn update(db: &Db, id: i64, p: &GamePatch) -> AppResult<()> {
-    let cur = get(db, id)?;
-    let name = p.name.clone().unwrap_or(cur.name);
-    db.conn().execute(
-        "UPDATE games SET name = ?2, norm_name = ?3, steam_appid = ?4, cover = ?5, hero = ?6, logo = ?7,
-           hidden = ?8, finished = ?9, rating = ?10, favorite_rank = ?11 WHERE id = ?1",
-        params![
-            id,
-            name,
-            norm_name(&name),
-            p.steam_appid.unwrap_or(cur.steam_appid),
-            p.cover.clone().unwrap_or(cur.cover),
-            p.hero.clone().unwrap_or(cur.hero),
-            p.logo.clone().unwrap_or(cur.logo),
-            p.hidden.unwrap_or(cur.hidden),
-            p.finished.unwrap_or(cur.finished),
-            p.rating.unwrap_or(cur.rating),
-            p.favorite_rank.unwrap_or(cur.favorite_rank),
-        ],
-    )?;
+    let mut sets: Vec<&str> = Vec::new();
+    let mut vals: Vec<Value> = Vec::new();
+    let mut put = |col: &'static str, v: Value| {
+        sets.push(col);
+        vals.push(v);
+    };
+    if let Some(n) = &p.name {
+        put("name = ?", n.clone().into());
+        put("norm_name = ?", norm_name(n).into());
+    }
+    if let Some(v) = p.steam_appid { put("steam_appid = ?", v.into()); }
+    if let Some(v) = &p.cover { put("cover = ?", v.clone().into()); }
+    if let Some(v) = &p.hero { put("hero = ?", v.clone().into()); }
+    if let Some(v) = &p.logo { put("logo = ?", v.clone().into()); }
+    if let Some(v) = p.hidden { put("hidden = ?", v.into()); }
+    if let Some(v) = p.finished { put("finished = ?", v.into()); }
+    if let Some(v) = p.rating { put("rating = ?", v.into()); }
+    if let Some(v) = p.favorite_rank { put("favorite_rank = ?", v.into()); }
+    if sets.is_empty() {
+        get(db, id)?;
+        return Ok(());
+    }
+    vals.push(id.into());
+    let sql = format!("UPDATE games SET {} WHERE id = ?", sets.join(", "));
+    let n = db.conn().execute(&sql, params_from_iter(vals))?;
+    if n == 0 {
+        return Err(AppError::NotFound(format!("jogo {id}")));
+    }
     Ok(())
 }
 
@@ -337,6 +348,25 @@ mod tests {
         assert_eq!(g.norm_name, "acaototal2");
         assert!(g.hidden && g.finished);
         assert_eq!(g.cover.as_deref(), Some("c.png"));
+    }
+
+    #[test]
+    fn update_only_touches_given_fields() {
+        let db = Db::open_in_memory().unwrap();
+        upsert_source(&db, &NewSource::new("steam", "1", "A")).unwrap();
+        let a = game_id(&db, "A");
+        let patch = GamePatch { rating: Some(Some(4)), ..Default::default() };
+        db.conn().execute("UPDATE games SET cover = 'novo.png' WHERE id = ?1", [a]).unwrap();
+        update(&db, a, &patch).unwrap();
+        let g = get(&db, a).unwrap();
+        assert_eq!(g.rating, Some(4));
+        assert_eq!(g.cover.as_deref(), Some("novo.png"));
+    }
+
+    #[test]
+    fn update_with_empty_patch_checks_game_exists() {
+        let db = Db::open_in_memory().unwrap();
+        assert!(matches!(update(&db, 7, &GamePatch::default()), Err(crate::AppError::NotFound(_))));
     }
 
     #[test]

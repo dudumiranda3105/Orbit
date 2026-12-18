@@ -1,5 +1,5 @@
 use super::Db;
-use crate::AppResult;
+use crate::{AppError, AppResult};
 use rusqlite::params;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -21,11 +21,19 @@ pub fn list(db: &Db, kind: &str) -> AppResult<Vec<FolderRow>> {
     Ok(rows)
 }
 
-/// Adicionar o mesmo caminho de novo devolve o id que já existe.
+/// Mesmo tipo e mesmo caminho devolve o id que já existe. Caminho já cadastrado com outro tipo é erro.
 pub fn add(db: &Db, kind: &str, path: &str) -> AppResult<i64> {
     let conn = db.conn();
-    conn.execute("INSERT OR IGNORE INTO folders (kind, path) VALUES (?1, ?2)", params![kind, path])?;
-    Ok(conn.query_row("SELECT id FROM folders WHERE path = ?1", params![path], |r| r.get(0))?)
+    conn.execute(
+        "INSERT INTO folders (kind, path) VALUES (?1, ?2) ON CONFLICT(path) DO NOTHING",
+        params![kind, path],
+    )?;
+    let (id, found): (i64, String) =
+        conn.query_row("SELECT id, kind FROM folders WHERE path = ?1", params![path], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    if found != kind {
+        return Err(AppError::Parse(format!("pasta já cadastrada como '{found}': {path}")));
+    }
+    Ok(id)
 }
 
 pub fn set_enabled(db: &Db, id: i64, enabled: bool) -> AppResult<()> {
@@ -67,8 +75,17 @@ mod tests {
     }
 
     #[test]
-    fn invalid_kind_is_rejected() {
+    fn invalid_kind_is_rejected_with_check_error() {
         let db = Db::open_in_memory().unwrap();
-        assert!(add(&db, "outro", "D:\\J").is_err());
+        assert!(matches!(add(&db, "outro", "D:\\J"), Err(crate::AppError::Db(_))));
+    }
+
+    #[test]
+    fn same_path_under_other_kind_is_an_error() {
+        let db = Db::open_in_memory().unwrap();
+        let a = add(&db, "games", "D:\\J").unwrap();
+        assert!(matches!(add(&db, "achievements", "D:\\J"), Err(crate::AppError::Parse(_))));
+        assert_eq!(list(&db, "games").unwrap()[0].id, a);
+        assert!(list(&db, "achievements").unwrap().is_empty());
     }
 }
