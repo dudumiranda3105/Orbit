@@ -19,6 +19,52 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Emitter, Manager,
 };
+#[cfg(target_os = "windows")]
+fn style_main_window(app: &AppHandle) {
+    use windows_sys::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR,
+        DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    };
+    let Some(w) = app.get_webview_window("main") else {
+        return;
+    };
+    let Ok(hwnd) = w.hwnd() else {
+        return;
+    };
+    let hwnd = hwnd.0 as _;
+    let corner: u32 = DWMWCP_ROUND as u32;
+    let dark: u32 = 1;
+    let caption: u32 = 0x00000000;
+    let border: u32 = 0x001a1a1a;
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+            (&corner as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+            (&dark as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CAPTION_COLOR as u32,
+            (&caption as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR as u32,
+            (&border as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
+}
+#[cfg(not(target_os = "windows"))]
+fn style_main_window(_app: &AppHandle) {}
 fn reveal(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
@@ -156,6 +202,7 @@ pub fn run() {
             if let Err(e) = commands::autostart(app.handle(), s.autostart) {
                 eprintln!("Orbit: {e}");
             }
+            style_main_window(app.handle());
             if !std::env::args().any(|a| a == "--hidden") {
                 reveal(app.handle());
             }

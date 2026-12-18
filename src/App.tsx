@@ -15,6 +15,7 @@ import {
 import { listen } from "@tauri-apps/api/event";
 import { isTauri } from "@tauri-apps/api/core";
 import * as api from "./lib/api";
+import { getAuthMode, type AuthMode } from "./lib/supabase";
 import { TopBar } from "./components/TopBar";
 import { Home } from "./screens/Home";
 import { Library } from "./screens/Library";
@@ -22,6 +23,7 @@ import { GameDetail } from "./screens/GameDetail";
 import { Achievements } from "./screens/Achievements";
 import { Profile } from "./screens/Profile";
 import { Settings } from "./screens/Settings";
+import { Auth } from "./screens/Auth";
 const client = new QueryClient({
   defaultOptions: {
     queries: { retry: false, staleTime: 30000, refetchOnWindowFocus: false },
@@ -74,15 +76,23 @@ function ThemeProvider({ children }: { children: ReactNode }) {
 function Shell() {
   const { pathname } = useLocation();
   const client = useQueryClient();
+  const [authMode, setAuthMode] = useState<AuthMode>(() => getAuthMode());
+  useEffect(() => {
+    const sync = () => setAuthMode(getAuthMode());
+    window.addEventListener("orbit-auth", sync);
+    return () => window.removeEventListener("orbit-auth", sync);
+  }, []);
+  const onAuth = pathname === "/entrar" || authMode === "unauthenticated";
   useLayoutEffect(() => {
     document.body.classList.toggle(
       "over",
-      pathname === "/" ||
-        pathname.startsWith("/jogo/") ||
-        pathname === "/perfil",
+      !onAuth &&
+        (pathname === "/" ||
+          pathname.startsWith("/jogo/") ||
+          pathname === "/perfil"),
     );
     window.scrollTo(0, 0);
-  }, [pathname]);
+  }, [pathname, onAuth]);
   useEffect(() => {
     if (!isTauri()) return;
     const events = [
@@ -97,18 +107,28 @@ function Shell() {
     );
     return () => events.forEach((p) => void p.then((off) => off()));
   }, [client]);
+  if (onAuth) {
+    return (
+      <div className="page-enter" key="auth">
+        <Auth />
+      </div>
+    );
+  }
   return (
     <>
       <TopBar />
-      <Routes>
-        <Route path="/" element={<Home />} />
-        <Route path="/biblioteca" element={<Library />} />
-        <Route path="/jogo/:id" element={<GameDetail />} />
-        <Route path="/conquistas" element={<Achievements />} />
-        <Route path="/perfil" element={<Profile />} />
-        <Route path="/configuracoes" element={<Settings />} />
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
+      <div className="page-enter" key={pathname}>
+        <Routes>
+          <Route path="/" element={<Home />} />
+          <Route path="/biblioteca" element={<Library />} />
+          <Route path="/jogo/:id" element={<GameDetail />} />
+          <Route path="/conquistas" element={<Achievements />} />
+          <Route path="/perfil" element={<Profile />} />
+          <Route path="/configuracoes" element={<Settings />} />
+          <Route path="/entrar" element={<Auth />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </div>
     </>
   );
 }

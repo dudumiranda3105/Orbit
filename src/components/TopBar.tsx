@@ -5,6 +5,7 @@ import { MagnifyingGlass, GearSix } from "@phosphor-icons/react";
 import { home, listGames } from "../lib/api";
 import { formatCount } from "../lib/format";
 import { background } from "../lib/media";
+import { WindowControls } from "./WindowControls";
 import logo from "../assets/logo.png";
 const norm = (s: string) =>
   s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
@@ -46,7 +47,7 @@ export function TopBar() {
     ref.current?.blur();
   }
   return (
-    <header>
+    <header data-tauri-drag-region>
       <Link to="/">
         <img className="logo" src={logo} alt="Orbit" />
       </Link>
@@ -130,6 +131,7 @@ export function TopBar() {
           <span>{formatCount(data?.card.achievements ?? 0)} conquistas</span>
         </div>
       </Link>
+      <WindowControls />
     </header>
   );
 }

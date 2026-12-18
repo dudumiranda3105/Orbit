@@ -1,0 +1,132 @@
+// @vitest-environment jsdom
+import {
+  render,
+  screen,
+  fireEvent,
+  waitFor,
+  cleanup,
+} from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { it, expect, vi, afterEach, beforeEach } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
+import { Auth } from "./Auth";
+import {
+  getStoredSession,
+  isOfflineBypass,
+  saveSupabaseConfig,
+} from "../lib/supabase";
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(),
+  isTauri: () => false,
+}));
+
+beforeEach(() => {
+  localStorage.clear();
+  vi.stubGlobal("fetch", vi.fn());
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+});
+
+it("faz login com Supabase e sincroniza nome local", async () => {
+  saveSupabaseConfig({
+    url: "https://demo.supabase.co",
+    anonKey: "anon-key-test",
+  });
+  vi.mocked(fetch).mockResolvedValue(
+    new Response(
+      JSON.stringify({
+        access_token: "tok-123",
+        refresh_token: "ref-123",
+        expires_in: 3600,
+        user: {
+          id: "u1",
+          email: "isoft@orbit.gg",
+          user_metadata: { username: "iSoft" },
+        },
+      }),
+      { status: 200 },
+    ),
+  );
+  const onDone = vi.fn();
+  render(
+    <MemoryRouter>
+      <Auth onDone={onDone} />
+    </MemoryRouter>,
+  );
+
+  fireEvent.change(screen.getByLabelText("E-mail"), {
+    target: { value: "isoft@orbit.gg" },
+  });
+  fireEvent.change(screen.getByLabelText("Senha"), {
+    target: { value: "segredo123" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: /Entrar no Orbit/ }));
+
+  await waitFor(() => expect(onDone).toHaveBeenCalled());
+  expect(getStoredSession()?.user.username).toBe("iSoft");
+  expect(invoke).toHaveBeenCalledWith("update_profile", {
+    patch: { name: "iSoft" },
+  });
+});
+
+it("valida senhas no cadastro e cadastra conta via Supabase", async () => {
+  saveSupabaseConfig({
+    url: "https://demo.supabase.co",
+    anonKey: "anon-key-test",
+  });
+  vi.mocked(fetch).mockResolvedValue(
+    new Response(
+      JSON.stringify({
+        user: { id: "u2", email: "novo@orbit.gg" },
+      }),
+      { status: 200 },
+    ),
+  );
+
+  render(
+    <MemoryRouter>
+      <Auth />
+    </MemoryRouter>,
+  );
+
+  fireEvent.click(screen.getByRole("tab", { name: "Criar conta" }));
+  fireEvent.change(screen.getByLabelText("Nome de usuário"), {
+    target: { value: "Dudu" },
+  });
+  fireEvent.change(screen.getByLabelText("E-mail"), {
+    target: { value: "novo@orbit.gg" },
+  });
+  fireEvent.change(screen.getByLabelText("Senha"), {
+    target: { value: "123456" },
+  });
+  fireEvent.change(screen.getByLabelText("Confirmar senha"), {
+    target: { value: "diferente" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Criar conta" }));
+  expect(await screen.findByText("As senhas não coincidem.")).toBeTruthy();
+
+  fireEvent.change(screen.getByLabelText("Confirmar senha"), {
+    target: { value: "123456" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Criar conta" }));
+  expect(
+    await screen.findByText(/Conta criada! Confira seu e-mail/),
+  ).toBeTruthy();
+});
+
+it("permite continuar sem conta no modo local", () => {
+  const onDone = vi.fn();
+  render(
+    <MemoryRouter>
+      <Auth onDone={onDone} />
+    </MemoryRouter>,
+  );
+  fireEvent.click(screen.getByText(/Continuar sem conta/));
+  expect(isOfflineBypass()).toBe(true);
+  expect(onDone).toHaveBeenCalled();
+});

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -7,14 +8,20 @@ import {
   ArrowsClockwise,
   Check,
   CheckCircle,
+  Cloud,
   Folder as FolderIcon,
   FolderPlus,
   ImageSquare,
   Joystick,
+  SignOut,
   Trash,
   Trophy,
   WarningCircle,
 } from "@phosphor-icons/react";
+import {
+  getStoredSession,
+  signOut as signOutCloud,
+} from "../lib/supabase";
 import {
   accountStatus,
   addFolder,
@@ -91,6 +98,13 @@ function formatStoreStatus(s?: AccountStatus) {
 
 export function Settings() {
   const client = useQueryClient();
+  const navigate = useNavigate();
+  const [cloudSession, setCloudSession] = useState(() => getStoredSession());
+  useEffect(() => {
+    const sync = () => setCloudSession(getStoredSession());
+    window.addEventListener("orbit-auth", sync);
+    return () => window.removeEventListener("orbit-auth", sync);
+  }, []);
   const [activeNav, setActiveNav] = useState<string>("aparencia");
   const [steamIdDraft, setSteamIdDraft] = useState<string | null>(null);
   const [steamKey, setSteamKey] = useState("");
@@ -417,6 +431,40 @@ export function Settings() {
 
           <section id="cfg-contas" className="sec card">
             <h2>Contas e lojas</h2>
+
+            <div className="opt">
+              <div className="lead">
+                <Cloud size={20} />
+              </div>
+              <div className="tx">
+                <b>Conta Orbit (Supabase)</b>
+                <span>
+                  {cloudSession
+                    ? `Conectado como ${cloudSession.user.username} (${cloudSession.user.email})`
+                    : "Entre ou crie uma conta na nuvem pelo Supabase."}
+                </span>
+              </div>
+              {cloudSession ? (
+                <button
+                  type="button"
+                  className="btn soft sm"
+                  onClick={() => {
+                    void signOutCloud().then(() => navigate("/entrar"));
+                  }}
+                >
+                  <SignOut size={15} />
+                  Sair da conta
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn acc sm"
+                  onClick={() => navigate("/entrar")}
+                >
+                  Entrar ou criar conta
+                </button>
+              )}
+            </div>
 
             <div className="opt">
               <div className="lead">

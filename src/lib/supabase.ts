@@ -1,0 +1,258 @@
+export interface SupabaseConfig {
+  url: string;
+  anonKey: string;
+}
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  username: string;
+}
+
+export interface AuthSession {
+  accessToken: string;
+  refreshToken: string;
+  expiresAt: number;
+  user: AuthUser;
+}
+
+export type AuthMode = "authenticated" | "offline" | "unauthenticated";
+
+const CONFIG_KEY = "orbit.supabase.config";
+const SESSION_KEY = "orbit.auth.session";
+const OFFLINE_KEY = "orbit.auth.offline";
+
+function normalizeUrl(url: string) {
+  return url.trim().replace(/\/+$/, "");
+}
+
+export function getSupabaseConfig(): SupabaseConfig | null {
+  try {
+    const raw = localStorage.getItem(CONFIG_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<SupabaseConfig>;
+      if (parsed.url && parsed.anonKey) {
+        return {
+          url: normalizeUrl(parsed.url),
+          anonKey: parsed.anonKey.trim(),
+        };
+      }
+    }
+  } catch {
+    // ignore malformed local storage
+  }
+  const envUrl = import.meta.env.VITE_SUPABASE_URL as string | undefined;
+  const envKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
+  if (envUrl && envKey) {
+    return { url: normalizeUrl(envUrl), anonKey: envKey.trim() };
+  }
+  return null;
+}
+
+export function saveSupabaseConfig(cfg: SupabaseConfig) {
+  const clean = {
+    url: normalizeUrl(cfg.url),
+    anonKey: cfg.anonKey.trim(),
+  };
+  if (!clean.url || !clean.anonKey) {
+    throw new Error("Informe a URL e a chave pública (anon key) do Supabase.");
+  }
+  if (!/^https:\/\/[a-z0-9.-]+/i.test(clean.url)) {
+    throw new Error("A URL do Supabase precisa começar com https://");
+  }
+  localStorage.setItem(CONFIG_KEY, JSON.stringify(clean));
+  return clean;
+}
+
+export function clearSupabaseConfig() {
+  localStorage.removeItem(CONFIG_KEY);
+}
+
+export function getStoredSession(): AuthSession | null {
+  try {
+    const raw = localStorage.getItem(SESSION_KEY);
+    if (!raw) return null;
+    const s = JSON.parse(raw) as AuthSession;
+    if (s?.accessToken && s?.user?.email) return s;
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export function isOfflineBypass(): boolean {
+  return localStorage.getItem(OFFLINE_KEY) === "1";
+}
+
+export function setOfflineBypass(enabled: boolean) {
+  if (enabled) localStorage.setItem(OFFLINE_KEY, "1");
+  else localStorage.removeItem(OFFLINE_KEY);
+  window.dispatchEvent(new Event("orbit-auth"));
+}
+
+export function getAuthMode(): AuthMode {
+  if (getStoredSession()) return "authenticated";
+  if (isOfflineBypass()) return "offline";
+  return "unauthenticated";
+}
+
+function storeSession(session: AuthSession | null) {
+  if (session) {
+    localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    localStorage.removeItem(OFFLINE_KEY);
+  } else {
+    localStorage.removeItem(SESSION_KEY);
+  }
+  window.dispatchEvent(new Event("orbit-auth"));
+}
+
+function translateError(raw: string): string {
+  const lower = raw.toLowerCase();
+  if (lower.includes("invalid login credentials")) {
+    return "E-mail ou senha incorretos.";
+  }
+  if (lower.includes("user already registered")) {
+    return "Este e-mail já está cadastrado.";
+  }
+  if (lower.includes("email not confirmed")) {
+    return "Confirme seu e-mail antes de entrar.";
+  }
+  if (lower.includes("password should be at least")) {
+    return "A senha precisa ter pelo menos 6 caracteres.";
+  }
+  if (lower.includes("invalid email") || lower.includes("unable to validate email")) {
+    return "Informe um e-mail válido.";
+  }
+  if (lower.includes("rate limit") || lower.includes("too many requests")) {
+    return "Muitas tentativas. Aguarde um instante e tente de novo.";
+  }
+  return raw || "Não foi possível falar com o Supabase.";
+}
+
+interface RawAuthResponse {
+  access_token?: string;
+  refresh_token?: string;
+  expires_in?: number;
+  expires_at?: number;
+  user?: {
+    id: string;
+    email?: string;
+    user_metadata?: { username?: string; name?: string };
+  };
+  error_description?: string;
+  msg?: string;
+  message?: string;
+}
+
+function toSession(data: RawAuthResponse): AuthSession | null {
+  if (!data.access_token || !data.user) return null;
+  const email = data.user.email || "";
+  const username =
+    data.user.user_metadata?.username ||
+    data.user.user_metadata?.name ||
+    email.split("@")[0] ||
+    "Jogador";
+  const expiresAt =
+    data.expires_at ??
+    Math.floor(Date.now() / 1000) + (data.expires_in ?? 3600);
+  return {
+    accessToken: data.access_token,
+    refreshToken: data.refresh_token ?? "",
+    expiresAt,
+    user: { id: data.user.id, email, username },
+  };
+}
+
+async function authFetch(
+  path: string,
+  init: RequestInit,
+  cfg?: SupabaseConfig | null,
+): Promise<RawAuthResponse> {
+  const active = cfg ?? getSupabaseConfig();
+  if (!active) {
+    throw new Error(
+      "Configure a URL e a chave do seu projeto Supabase para continuar.",
+    );
+  }
+  let res: Response;
+  try {
+    res = await fetch(`${active.url}/auth/v1${path}`, {
+      ...init,
+      headers: {
+        "Content-Type": "application/json",
+        apikey: active.anonKey,
+        ...(init.headers || {}),
+      },
+    });
+  } catch {
+    throw new Error(
+      "Sem conexão com o Supabase. Verifique a URL e sua internet.",
+    );
+  }
+  const text = await res.text();
+  const data: RawAuthResponse = text ? JSON.parse(text) : {};
+  if (!res.ok) {
+    const msg =
+      data.error_description || data.msg || data.message || `Erro HTTP ${res.status}`;
+    throw new Error(translateError(msg));
+  }
+  return data;
+}
+
+export async function signInWithPassword(
+  email: string,
+  password: string,
+): Promise<AuthSession> {
+  const data = await authFetch("/token?grant_type=password", {
+    method: "POST",
+    body: JSON.stringify({ email: email.trim(), password }),
+  });
+  const session = toSession(data);
+  if (!session) throw new Error("Resposta de login inválida do Supabase.");
+  storeSession(session);
+  return session;
+}
+
+export async function signUpWithPassword(
+  email: string,
+  password: string,
+  username: string,
+): Promise<{ session: AuthSession | null; needsConfirmation: boolean }> {
+  const cleanName = username.trim();
+  const data = await authFetch("/signup", {
+    method: "POST",
+    body: JSON.stringify({
+      email: email.trim(),
+      password,
+      data: { username: cleanName, name: cleanName },
+    }),
+  });
+  const session = toSession(data);
+  if (session) {
+    storeSession(session);
+    return { session, needsConfirmation: false };
+  }
+  return { session: null, needsConfirmation: true };
+}
+
+export async function signOut(): Promise<void> {
+  const session = getStoredSession();
+  const cfg = getSupabaseConfig();
+  if (session && cfg) {
+    try {
+      await authFetch(
+        "/logout",
+        {
+          method: "POST",
+          headers: { Authorization: `Bearer ${session.accessToken}` },
+        },
+        cfg,
+      );
+    } catch {
+      // always clear local session even if offline
+    }
+  }
+  storeSession(null);
+  localStorage.removeItem(OFFLINE_KEY);
+  window.dispatchEvent(new Event("orbit-auth"));
+}

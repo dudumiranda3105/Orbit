@@ -15,6 +15,10 @@
         "title": "Orbit",
         "width": 1280,
         "height": 800,
+        "minWidth": 900,
+        "minHeight": 620,
+        "decorations": false,
+        "shadow": true,
         "backgroundColor": "#000000",
         "visible": false
       },
@@ -35,7 +39,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost data: https://cdn.cloudflare.steamstatic.com https://steamcdn-a.akamaihd.net https://cdn2.steamgriddb.com; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost ws://localhost:1421",
+      "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost data: https://cdn.cloudflare.steamstatic.com https://steamcdn-a.akamaihd.net https://cdn2.steamgriddb.com; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost ws://localhost:1421 https://*.supabase.co",
       "assetProtocol": {
         "scope": ["$APPDATA/images/**"],
         "enable": true
