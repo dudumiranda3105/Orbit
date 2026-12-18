@@ -1,11 +1,10 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for the Orbit windows",
-  "windows": ["main", "toast"],
+  "description": "Janela principal do Orbit",
+  "windows": ["main"],
   "permissions": [
     "core:default",
-    "opener:default",
     "core:window:allow-minimize",
     "core:window:allow-toggle-maximize",
     "core:window:allow-is-maximized",

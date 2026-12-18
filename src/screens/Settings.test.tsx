@@ -301,3 +301,18 @@ it("trava a conta principal da Steam quando steamLocked é verdadeiro", async ()
   expect(screen.queryByLabelText("Perfil Steam")).toBeNull();
   expect(screen.getByText(/Conta principal vinculada permanentemente/)).toBeTruthy();
 });
+
+it("permite remover a chave da Steam salva", async () => {
+  setup();
+  await screen.findByText("Conectado como iSoft, 31 jogos");
+  fireEvent.click(screen.getByRole("button", { name: "Remover chave" }));
+  await waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith("set_secret", {
+      key: "steamApiKey",
+      value: "",
+    }),
+  );
+  await waitFor(() =>
+    expect(screen.getByLabelText(/Chave da Steam Web API/)).toBeTruthy(),
+  );
+});

@@ -114,6 +114,7 @@ export function Settings() {
   const [steamKey, setSteamKey] = useState("");
   const [editingSteamKey, setEditingSteamKey] = useState(false);
   const [steamKeySaved, setSteamKeySaved] = useState(false);
+  const [steamKeyRemoved, setSteamKeyRemoved] = useState(false);
   const [gridKey, setGridKey] = useState("");
   const [editingGridKey, setEditingGridKey] = useState(false);
   const [gridKeySaved, setGridKeySaved] = useState(false);
@@ -172,6 +173,7 @@ export function Settings() {
         await setSecret("steamApiKey", steamKey.trim());
         setSteamKey("");
         setSteamKeySaved(true);
+        setSteamKeyRemoved(false);
         setEditingSteamKey(false);
       }
       if (!settings?.steamLocked) {
@@ -188,6 +190,19 @@ export function Settings() {
       setError("");
       setSteamIdDraft(null);
       void client.invalidateQueries();
+    },
+    onError: (e) => setError(String(e)),
+  });
+
+  const removeSteamKeyMut = useMutation({
+    mutationFn: () => setSecret("steamApiKey", ""),
+    onSuccess: () => {
+      setError("");
+      setSteamKey("");
+      setSteamKeySaved(false);
+      setSteamKeyRemoved(true);
+      setEditingSteamKey(false);
+      void client.invalidateQueries({ queryKey: ["accounts"] });
     },
     onError: (e) => setError(String(e)),
   });
@@ -272,11 +287,12 @@ export function Settings() {
   const gridAcc = byKind("steamgriddb");
 
   const hasSteamKey =
-    steamKeySaved ||
-    (steamAcc !== undefined &&
+    !steamKeyRemoved &&
+    (steamKeySaved ||
+      (steamAcc !== undefined &&
       (steamAcc.hasKey !== undefined
         ? steamAcc.hasKey
-        : steamAcc.state !== "missing_key"));
+        : steamAcc.state !== "missing_key")));
   const showSteamKeyInput = !hasSteamKey || editingSteamKey;
   const detectedUsers: LocalSteamUser[] = steamDetected?.users ?? [];
   const lockedUser = detectedUsers.find((u) => u.steamId === s.steamId);
@@ -635,6 +651,14 @@ export function Settings() {
                       onClick={() => setEditingSteamKey(true)}
                     >
                       Trocar chave
+                    </button>
+                    <button
+                      type="button"
+                      className="btn soft sm"
+                      disabled={removeSteamKeyMut.isPending}
+                      onClick={() => removeSteamKeyMut.mutate()}
+                    >
+                      Remover chave
                     </button>
                   </div>
                 </div>
