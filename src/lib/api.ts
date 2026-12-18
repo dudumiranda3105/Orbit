@@ -66,6 +66,14 @@ export interface HomeView {
   };
   recent: AchievementView[];
 }
+export interface SessionView {
+  id: number;
+  gameId: number;
+  gameName: string;
+  startedAt: number;
+  endedAt: number;
+  minutes: number;
+}
 export interface SetupItem {
   icon: string;
   name: string;
@@ -201,6 +209,8 @@ export const recentUnlocks = (limit: number, origin?: Origin) =>
   invoke<AchievementView[]>("recent_unlocks", { limit, origin });
 export const unlockTimeline = (origin?: Origin) =>
   invoke<AchievementView[]>("unlock_timeline", { origin });
+export const recentSessions = (limit = 100) =>
+  invoke<SessionView[]>("recent_sessions", { limit });
 export const getProfile = () => invoke<ProfileView>("get_profile");
 export const updateProfile = (patch: ProfilePatch) =>
   invoke<void>("update_profile", { patch });

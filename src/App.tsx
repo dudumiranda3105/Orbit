@@ -19,12 +19,12 @@ import { isTauri } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import * as api from "./lib/api";
 import { TopBar } from "./components/TopBar";
-import { AchievementRow } from "./components/AchievementRow";
 import { Segmented } from "./components/Segmented";
 import { Home } from "./screens/Home";
 import { Library } from "./screens/Library";
 import { GameDetail } from "./screens/GameDetail";
 import { Achievements } from "./screens/Achievements";
+import { Profile } from "./screens/Profile";
 const client = new QueryClient({
   defaultOptions: {
     queries: { retry: false, staleTime: 30000, refetchOnWindowFocus: false },
@@ -113,34 +113,6 @@ function Shell() {
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </>
-  );
-}
-function Profile() {
-  const { data, error } = useQuery({
-    queryKey: ["profile"],
-    queryFn: api.getProfile,
-  });
-  return (
-    <main className="wrap profile">
-      <div className="title">
-        <h1>{data?.name || "Perfil"}</h1>
-      </div>
-      {error
-        ? String(error)
-        : data && (
-            <>
-              <p>{data.bio}</p>
-              <p>
-                {data.counts.games} jogos · {data.counts.achievements}{" "}
-                conquistas
-              </p>
-              <h2>Vitrine de troféus</h2>
-              {data.trophies.map((a) => (
-                <AchievementRow key={a.id} ach={a} />
-              ))}
-            </>
-          )}
-    </main>
   );
 }
 function Settings() {

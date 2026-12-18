@@ -1258,7 +1258,496 @@ fieldset {
   gap: 24px;
 }
 
+/* ---------- perfil (estilo YGP) ---------- */
+.pbanner {
+  height: 340px;
+  background: var(--surface) center 30% / cover;
+  position: relative;
+}
+.pbanner::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(0deg, var(--bg) 0%, #0000 65%),
+    linear-gradient(180deg, #0009 0%, #0000 25%);
+}
+[data-theme="light"] .pbanner {
+  margin: 6px 44px 0;
+  border-radius: 14px;
+  overflow: hidden;
+}
+[data-theme="light"] .pbanner::after {
+  display: none;
+}
+.phead {
+  display: flex;
+  align-items: flex-end;
+  gap: 22px;
+  margin: -64px 0 22px;
+  position: relative;
+  z-index: 1;
+  flex-wrap: wrap;
+}
+.pav {
+  padding: 0;
+}
+.pav .av {
+  width: 128px;
+  height: 128px;
+  border-radius: 18px;
+  font-size: 42px;
+}
+.pname {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.pname h1 {
+  font-size: 36px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+.plinks {
+  display: flex;
+  gap: 12px;
+  margin-top: 10px;
+  color: var(--mute);
+}
+.pnums {
+  margin-left: auto;
+  display: flex;
+  gap: 0;
+  margin-bottom: 6px;
+}
+.pnums div {
+  padding: 0 18px;
+  text-align: center;
+}
+.pnums div + div {
+  border-left: 1px solid var(--line);
+}
+.pnums .num {
+  display: block;
+  font-size: 22px;
+  font-weight: 700;
+}
+.pnums span:not(.num) {
+  font-size: 12.5px;
+  color: var(--mute);
+}
+.phead .btn {
+  margin-bottom: 10px;
+}
+.ptabs {
+  display: flex;
+  gap: 28px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 28px;
+  font-family: var(--head);
+  overflow-x: auto;
+}
+.ptabs button {
+  padding: 12px 0;
+  color: var(--mute);
+  font-weight: 600;
+  font-size: 15px;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  white-space: nowrap;
+}
+.ptabs button:hover {
+  text-decoration: none;
+  color: var(--ink);
+}
+.ptabs button.on {
+  color: var(--ink);
+  border-color: var(--accent);
+}
+.pcols {
+  display: grid;
+  grid-template-columns: 1fr 340px;
+  gap: 44px;
+  align-items: start;
+}
+.pcols > * {
+  min-width: 0;
+}
+.blk {
+  margin-bottom: 38px;
+}
+.bio {
+  color: var(--mute);
+  font-size: 15px;
+  line-height: 1.65;
+  max-width: 70ch;
+  margin-bottom: 10px;
+}
+.favs {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 16px;
+}
+.favs-ranked {
+  padding-top: 12px;
+}
+.favs .c {
+  position: relative;
+  display: block;
+}
+.crown {
+  position: absolute;
+  top: -24px;
+  left: 50%;
+  transform: translateX(-50%);
+  color: var(--accent);
+  font-size: 20px;
+}
+.favs .fav0 .art {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.troph {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.troph .ic {
+  width: 72px;
+  height: 72px;
+  border-radius: 10px;
+}
+.pside {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+.sblk {
+  padding: 22px 0;
+  border-top: 1px solid var(--line);
+}
+.sblk:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+.sblk h3 {
+  font-size: 17px;
+  font-weight: 700;
+  margin-bottom: 14px;
+}
+.sblk .hd h3 {
+  margin-bottom: 0;
+}
+.now {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+}
+.now .art {
+  width: 64px;
+  border-radius: 6px;
+  flex: none;
+}
+.now b {
+  font: 600 16px var(--head);
+}
+.trio {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  text-align: center;
+}
+.trio div + div {
+  border-left: 1px solid var(--line);
+}
+.trio .num {
+  display: block;
+  font-size: 24px;
+  font-weight: 700;
+}
+.trio span:not(.num) {
+  font-size: 12.5px;
+  color: var(--mute);
+}
+.hm {
+  display: flex;
+  gap: 8px;
+}
+.hm .dl {
+  display: grid;
+  grid-template-rows: repeat(7, 1fr);
+  gap: 3px;
+  font-size: 10.5px;
+  color: var(--mute);
+  align-items: center;
+}
+.kv2 {
+  display: grid;
+  grid-template-columns: 20px 1fr auto;
+  gap: 10px;
+  align-items: center;
+  padding: 8px 0;
+  font-size: 14px;
+}
+.kv2 > svg {
+  color: var(--mute);
+  font-size: 17px;
+}
+.kv2 > span {
+  color: var(--mute);
+}
+.kv2 b {
+  font-family: var(--head);
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.kv2 small {
+  color: var(--mute);
+  font-weight: 400;
+}
+.gear2 {
+  display: grid;
+  grid-template-columns: 34px 1fr;
+  gap: 12px;
+  align-items: center;
+  padding: 9px 0;
+}
+.gear2 .gear-ic {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  background: var(--surface);
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+}
+.gear2 b {
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gear2 span {
+  font-size: 12.5px;
+  color: var(--mute);
+}
+.prompt-card {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 18px 20px;
+  border-radius: 12px;
+  border: 1px dashed var(--line);
+  background: var(--surface);
+  color: var(--mute);
+  font-size: 14.5px;
+}
+.prompt-card:hover {
+  color: var(--ink);
+  border-color: var(--accent);
+  text-decoration: none;
+  filter: none;
+}
+
+/* ---------- estatísticas do perfil ---------- */
+.pstats {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 14px;
+  margin-bottom: 24px;
+}
+.pstats .card {
+  padding: 20px 22px;
+}
+.pstats .num {
+  font-size: 30px;
+  font-weight: 700;
+  display: block;
+}
+.pstats span:not(.num) {
+  color: var(--mute);
+  font-size: 13px;
+}
+.pgrid {
+  display: grid;
+  grid-template-columns: 1.25fr 1fr;
+  gap: 24px;
+  margin-bottom: 24px;
+}
+.bars .b {
+  display: grid;
+  grid-template-columns: 150px 1fr 64px;
+  gap: 14px;
+  align-items: center;
+  padding: 8px 0;
+  font-size: 14px;
+}
+.bars .bar-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bars .tr {
+  height: 8px;
+  border-radius: 4px;
+  background: var(--line);
+  overflow: hidden;
+}
+.bars .tr b {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  border-radius: 4px;
+}
+.bars .h {
+  text-align: right;
+  font: 600 14px var(--head);
+}
+.origin {
+  display: flex;
+  height: 12px;
+  border-radius: 6px;
+  overflow: hidden;
+  gap: 2px;
+  margin: 6px 0 18px;
+}
+.leg {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(90px, auto));
+  gap: 10px 20px;
+  font-size: 13px;
+  color: var(--mute);
+  justify-content: start;
+}
+.leg b {
+  display: block;
+  color: var(--ink);
+  font: 600 16px var(--head);
+}
+.leg-src {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.rares {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 14px;
+}
+.rares .ic {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1;
+}
+.rares b {
+  display: block;
+  font: 600 14px var(--head);
+  margin-top: 8px;
+}
+.rares span {
+  font-size: 12.5px;
+}
+
+/* ---------- editar perfil ---------- */
+.edit-profile-dlg {
+  width: 660px;
+}
+.edit-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.field textarea {
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--ink);
+  padding: 10px 12px;
+  font: 14px var(--body);
+  resize: vertical;
+}
+.edit-media-row {
+  display: flex;
+  gap: 20px;
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+.edit-img-box {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.edit-av {
+  width: 56px;
+  height: 56px;
+  border-radius: 12px;
+}
+.edit-banner {
+  width: 140px;
+  height: 56px;
+  border-radius: 10px;
+  background: var(--surface2) center/cover;
+  border: 1px solid var(--line);
+}
+.edit-section h4 {
+  font-size: 15px;
+  margin-bottom: 10px;
+}
+.edit-fav-list {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+}
+.edit-fav-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  color: var(--mute);
+}
+.edit-fav-row select,
+.edit-setup-row select {
+  flex: 1;
+  height: 36px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  padding: 0 10px;
+  font-size: 13.5px;
+}
+.edit-setup-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.edit-setup-row {
+  display: grid;
+  grid-template-columns: 140px 1fr 1fr auto;
+  gap: 8px;
+  align-items: center;
+}
+.edit-setup-row input {
+  height: 36px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  padding: 0 10px;
+  font-size: 13.5px;
+}
+
 @media (max-width: 1080px) {
+  .pcols,
+  .pgrid {
+    grid-template-columns: 1fr;
+  }
+  .pstats {
+    grid-template-columns: repeat(3, 1fr);
+  }
+  .pnums {
+    margin-left: 0;
+  }
   .side2 {
     grid-template-columns: 1fr;
   }

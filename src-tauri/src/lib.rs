@@ -96,6 +96,7 @@ pub fn run() {
             commands::install_game,
             commands::recent_unlocks,
             commands::unlock_timeline,
+            commands::recent_sessions,
             commands::get_profile,
             commands::update_profile,
             commands::set_setup,

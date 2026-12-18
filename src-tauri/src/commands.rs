@@ -2,7 +2,7 @@ use crate::{
     artwork,
     db::{
         achievements::{self, AchRow},
-        folders, games, profile, settings, Db,
+        folders, games, profile, sessions, settings, Db,
     },
     emu, merge,
     secrets::{self, SecretKey},
@@ -352,6 +352,37 @@ pub fn recent_unlocks(
 #[tauri::command]
 pub fn unlock_timeline(state: App, origin: Option<String>) -> AppResult<Vec<AchievementView>> {
     recent_unlocks(state, -1, origin)
+}
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionView {
+    pub id: i64,
+    pub game_id: i64,
+    pub game_name: String,
+    pub started_at: i64,
+    pub ended_at: i64,
+    pub minutes: i64,
+}
+fn recent_sessions_inner(db: &Db, limit: usize) -> AppResult<Vec<SessionView>> {
+    let mut rows = sessions::between(db, 0, i64::MAX)?;
+    rows.reverse();
+    rows.truncate(limit);
+    rows.into_iter()
+        .map(|s| {
+            Ok(SessionView {
+                id: s.id,
+                game_id: s.game_id,
+                game_name: games::get(db, s.game_id)?.name,
+                started_at: s.started_at,
+                ended_at: s.ended_at,
+                minutes: ((s.ended_at - s.started_at) / 60).max(1),
+            })
+        })
+        .collect()
+}
+#[tauri::command]
+pub fn recent_sessions(state: App, limit: Option<usize>) -> AppResult<Vec<SessionView>> {
+    recent_sessions_inner(&state.db, limit.unwrap_or(100))
 }
 async fn seed_profile(db: &Db, api: &SteamApi, id: &str) -> AppResult<()> {
     let p = profile::get(db)?;
@@ -928,5 +959,19 @@ mod tests {
         let src = &games::sources_of(&db, a).unwrap()[0];
         assert_eq!(src.exe_path.as_deref(), Some("D:\\Jogos\\A\\game.exe"));
         assert_eq!(src.install_dir.as_deref(), Some("D:\\Jogos\\A"));
+    }
+    #[test]
+    fn recent_sessions_returns_newest_first_with_game_name() {
+        let db = Db::open_in_memory().unwrap();
+        games::upsert_source(&db, &games::NewSource::new("steam", "1", "Satisfactory")).unwrap();
+        let g = games::list(&db, &games::GameFilter::default()).unwrap()[0].id;
+        sessions::insert(&db, g, None, 1000, 4600).unwrap();
+        sessions::insert(&db, g, None, 5000, 6800).unwrap();
+        let list = recent_sessions_inner(&db, 10).unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].started_at, 5000);
+        assert_eq!(list[0].minutes, 30);
+        assert_eq!(list[0].game_name, "Satisfactory");
+        assert_eq!(list[1].minutes, 60);
     }
 }
