@@ -1239,6 +1239,25 @@ fieldset {
   font-size: 13.5px;
 }
 
+/* ---------- conquistas ---------- */
+.day-group:first-child .day-title {
+  margin-top: 0;
+}
+.day-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--mute);
+  margin: 22px 0 8px;
+}
+.timeline-group {
+  padding: 8px 22px;
+}
+.ach-side {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
 @media (max-width: 1080px) {
   .side2 {
     grid-template-columns: 1fr;

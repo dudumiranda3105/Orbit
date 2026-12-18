@@ -24,6 +24,7 @@ import { Segmented } from "./components/Segmented";
 import { Home } from "./screens/Home";
 import { Library } from "./screens/Library";
 import { GameDetail } from "./screens/GameDetail";
+import { Achievements } from "./screens/Achievements";
 const client = new QueryClient({
   defaultOptions: {
     queries: { retry: false, staleTime: 30000, refetchOnWindowFocus: false },
@@ -106,30 +107,12 @@ function Shell() {
         <Route path="/" element={<Home />} />
         <Route path="/biblioteca" element={<Library />} />
         <Route path="/jogo/:id" element={<GameDetail />} />
-        <Route path="/conquistas" element={<Timeline />} />
+        <Route path="/conquistas" element={<Achievements />} />
         <Route path="/perfil" element={<Profile />} />
         <Route path="/configuracoes" element={<Settings />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </>
-  );
-}
-function Timeline() {
-  const { data, error } = useQuery({
-    queryKey: ["timeline"],
-    queryFn: () => api.unlockTimeline(),
-  });
-  return (
-    <main className="wrap">
-      <div className="title">
-        <h1>Conquistas</h1>
-      </div>
-      {error
-        ? String(error)
-        : data?.length === 0
-          ? "Nenhuma conquista desbloqueada ainda."
-          : data?.map((a) => <AchievementRow key={a.id} ach={a} />)}
-    </main>
   );
 }
 function Profile() {
