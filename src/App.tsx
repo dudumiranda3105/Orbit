@@ -17,6 +17,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import * as api from "./lib/api";
 import {
   ensureFreshSession,
+  refreshBackoffSeconds,
   getAuthMode,
   getStoredSession,
   type AuthMode,
@@ -29,12 +30,14 @@ import { Achievements } from "./screens/Achievements";
 import { Profile } from "./screens/Profile";
 import { Settings } from "./screens/Settings";
 import { Auth } from "./screens/Auth";
+
 const SYNC_TEXT: Record<api.SyncProgress["phase"], string> = {
   stores: "Procurando jogos instalados…",
   folders: "Verificando pastas de jogos…",
   steam: "Sincronizando Steam…",
   idle: "",
 };
+
 const client = new QueryClient({
   defaultOptions: {
     queries: { retry: false, staleTime: 30000, refetchOnWindowFocus: false },
@@ -109,7 +112,11 @@ function Shell() {
       clearTimeout(timer);
       const s = getStoredSession();
       if (!s || !s.refreshToken) return;
-      const wait = Math.max(5, s.expiresAt - 60 - Math.floor(Date.now() / 1000));
+      const wait = Math.max(
+        5,
+        refreshBackoffSeconds(),
+        s.expiresAt - 60 - Math.floor(Date.now() / 1000),
+      );
       timer = setTimeout(
         () => {
           void ensureFreshSession().then(() => {

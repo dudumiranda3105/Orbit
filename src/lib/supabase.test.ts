@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
 import { it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
+  ensureFreshSession,
   getAuthMode,
   getStoredSession,
+  resetRefreshBackoff,
   saveCloudProfile,
   saveSupabaseConfig,
   signInWithPassword,
+  signOut,
 } from "./supabase";
 
 const now = () => Math.floor(Date.now() / 1000);
@@ -35,6 +38,7 @@ const refreshed = {
 };
 
 beforeEach(() => {
+  resetRefreshBackoff();
   localStorage.clear();
   saveSupabaseConfig({ url: "https://demo.supabase.co", anonKey: "anon" });
   vi.stubGlobal("fetch", vi.fn());
@@ -113,11 +117,85 @@ it("com projeto configurado e sem sessão pede login", () => {
 });
 
 it("corpo que não é JSON vira mensagem em português", async () => {
-  vi.mocked(fetch).mockResolvedValue(new Response("<html>bad gateway</html>", { status: 502 }));
-  await expect(signInWithPassword("a@b.c", "123456")).rejects.toThrow(
-    /Supabase/,
+  vi.mocked(fetch).mockImplementation(
+    async () => new Response("<html>bad gateway</html>", { status: 502 }),
   );
-  await expect(signInWithPassword("a@b.c", "123456")).rejects.not.toThrow(
-    /Unexpected token/,
+  const err = await signInWithPassword("a@b.c", "123456").catch((e) => e);
+  expect(err.message).toMatch(/Supabase/);
+  expect(err.message).not.toMatch(/Unexpected token|body/i);
+});
+
+it("5xx na renovação mantém a sessão e avisa", async () => {
+  putSession({ expiresAt: now() - 10 });
+  const seen = vi.fn();
+  window.addEventListener("orbit-cloud-error", seen);
+  vi.mocked(fetch).mockImplementation(
+    async () => new Response("<html>503</html>", { status: 503 }),
   );
+  const res = await saveCloudProfile({ bio: "oi" });
+  window.removeEventListener("orbit-cloud-error", seen);
+  expect(res.ok).toBe(false);
+  expect(getStoredSession()).not.toBeNull();
+  expect(seen).toHaveBeenCalled();
+});
+
+it("falha de rede na renovação mantém a sessão", async () => {
+  putSession({ expiresAt: now() + 5 });
+  vi.mocked(fetch).mockRejectedValue(new TypeError("network"));
+  await ensureFreshSession();
+  expect(getStoredSession()?.refreshToken).toBe("old-refresh");
+});
+
+it("429 na renovação mantém a sessão", async () => {
+  putSession({ expiresAt: now() - 10 });
+  vi.mocked(fetch).mockImplementation(
+    async () => new Response('{"msg":"rate limit"}', { status: 429 }),
+  );
+  await saveCloudProfile({ bio: "oi" });
+  expect(getStoredSession()).not.toBeNull();
+});
+
+it("renovações simultâneas fazem uma só chamada de rede", async () => {
+  putSession({ expiresAt: now() - 10 });
+  vi.mocked(fetch).mockImplementation(async () => json(refreshed));
+  const [a, b] = await Promise.all([ensureFreshSession(), ensureFreshSession()]);
+  expect(a?.accessToken).toBe("new-token");
+  expect(b?.accessToken).toBe("new-token");
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it("renovação em andamento não ressuscita a sessão depois do signOut", async () => {
+  putSession({ expiresAt: now() - 10 });
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  vi.mocked(fetch).mockImplementation(async (url) => {
+    if (String(url).includes("grant_type=refresh_token")) {
+      await gate;
+      return json(refreshed);
+    }
+    return new Response(null, { status: 204 });
+  });
+  const pending = ensureFreshSession();
+  await signOut();
+  release();
+  expect(await pending).toBeNull();
+  expect(getStoredSession()).toBeNull();
+});
+
+it("refresh recusado devolve null e não a sessão antiga", async () => {
+  putSession({ expiresAt: now() + 30 });
+  vi.mocked(fetch).mockImplementation(
+    async () => json({ error_description: "Invalid Refresh Token" }, 400),
+  );
+  expect(await ensureFreshSession()).toBeNull();
+});
+
+it("depois de uma falha transitória espera antes de tentar renovar de novo", async () => {
+  putSession({ expiresAt: now() - 10 });
+  vi.mocked(fetch).mockImplementation(
+    async () => new Response("x", { status: 503 }),
+  );
+  await ensureFreshSession();
+  await ensureFreshSession();
+  expect(fetch).toHaveBeenCalledTimes(1);
 });

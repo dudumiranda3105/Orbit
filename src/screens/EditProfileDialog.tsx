@@ -128,7 +128,7 @@ export function EditProfileDialog({
         avatar,
         banner,
       });
-      await saveCloudProfile({
+      const cloud = await saveCloudProfile({
         username: finalName,
         bio: finalBio,
       });
@@ -165,7 +165,13 @@ export function EditProfileDialog({
         }
       }
 
-      onSaved();
+      if (cloud.ok) {
+        onSaved();
+      } else {
+        // salvou no PC; deixa o diálogo aberto com o motivo para a nuvem
+        window.dispatchEvent(new Event("orbit-profile-updated"));
+        setError(cloud.error ?? "Não consegui salvar o perfil na nuvem.");
+      }
     } catch (e) {
       setError(String(e));
     } finally {

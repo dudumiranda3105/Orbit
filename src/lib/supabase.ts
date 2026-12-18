@@ -107,7 +107,12 @@ export function getAuthMode(): AuthMode {
   return "unauthenticated";
 }
 
+// Sobe a cada gravação/limpeza de sessão: uma renovação que começou antes não pode sobrescrever.
+let epoch = 0;
+
 function storeSession(session: AuthSession | null, silent = false) {
+  epoch++;
+  resetRefreshBackoff();
   if (session) {
     localStorage.setItem(SESSION_KEY, JSON.stringify(session));
     localStorage.removeItem(OFFLINE_KEY);
@@ -120,6 +125,14 @@ function storeSession(session: AuthSession | null, silent = false) {
 /** Avisa o app que a sessão mudou (usado pela tela de entrada ao terminar a configuração inicial). */
 export function notifyAuthChanged() {
   window.dispatchEvent(new Event("orbit-auth"));
+}
+
+class AuthError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
 }
 
 function translateError(raw: string): string {
@@ -207,8 +220,9 @@ async function authFetch(
       },
     });
   } catch {
-    throw new Error(
+    throw new AuthError(
       "Sem conexão com o Supabase. Verifique a URL e sua internet.",
+      0,
     );
   }
   const text = await res.text();
@@ -217,15 +231,16 @@ async function authFetch(
     data = text ? (JSON.parse(text) as RawAuthResponse) : {};
   } catch {
     if (!res.ok) {
-      throw new Error(
+      throw new AuthError(
         `O Supabase respondeu com erro ${res.status}. Tente de novo em instantes.`,
+        res.status,
       );
     }
-    throw new Error("Resposta inesperada do Supabase. Tente de novo.");
+    throw new AuthError("Resposta inesperada do Supabase. Tente de novo.", res.status);
   }
   if (!res.ok) {
     const msg = data.error_description || data.msg || data.message || "";
-    throw new Error(translateError(msg));
+    throw new AuthError(translateError(msg), res.status);
   }
   return data;
 }
@@ -296,6 +311,24 @@ export interface CloudProfile {
 }
 
 let refreshing: Promise<AuthSession | null> | null = null;
+let refreshFailures = 0;
+let backoffUntil = 0;
+const BACKOFF_STEPS = [5, 15, 60];
+
+/** Zera a espera entre tentativas (nova sessão, saída da conta e testes). */
+export function resetRefreshBackoff() {
+  refreshFailures = 0;
+  backoffUntil = 0;
+}
+
+/** Segundos até a próxima tentativa de renovação depois de falhas transitórias (0 = sem espera). */
+export function refreshBackoffSeconds(): number {
+  if (refreshFailures === 0) return 0;
+  return BACKOFF_STEPS[Math.min(refreshFailures, BACKOFF_STEPS.length) - 1];
+}
+
+const SERVER_UNREACHABLE =
+  "Não deu pra falar com o servidor agora. Vou tentar de novo daqui a pouco.";
 
 /** Troca o refresh token por uma sessão nova. Devolve null se não deu. */
 export function refreshSession(): Promise<AuthSession | null> {
@@ -305,6 +338,7 @@ export function refreshSession(): Promise<AuthSession | null> {
     const current = getStoredSession();
     const cfg = getSupabaseConfig();
     if (!current || !cfg || !current.refreshToken) return null;
+    const startEpoch = epoch;
     try {
       const data = await authFetch(
         "/token?grant_type=refresh_token",
@@ -314,16 +348,35 @@ export function refreshSession(): Promise<AuthSession | null> {
         },
         cfg,
       );
-      const next = toSession({ ...data, user: data.user ?? { id: current.user.id, email: current.user.email, user_metadata: { username: current.user.username } } });
-      if (!next) return null;
+      const next = toSession({
+        ...data,
+        user: data.user ?? {
+          id: current.user.id,
+          email: current.user.email,
+          user_metadata: { username: current.user.username },
+        },
+      });
+      if (!next) throw new AuthError("Resposta inesperada do Supabase.", 502);
+      if (epoch !== startEpoch) return null; // saiu ou entrou de novo no meio
+      const hadFailures = refreshFailures > 0;
+      refreshFailures = 0;
+      backoffUntil = 0;
       storeSession(next, true);
+      if (hadFailures) window.dispatchEvent(new Event("orbit-cloud-ok"));
       return next;
     } catch (e) {
-      const msg = e instanceof Error ? e.message : "";
-      // Sem conexão: mantém a sessão para tentar depois. Recusa: sessão inválida.
-      if (!msg.startsWith("Sem conexão")) {
-        storeSession(null);
+      const status = e instanceof AuthError ? e.status : 0;
+      // Só um 400/401/403 do Supabase significa refresh token inválido ou já usado.
+      if (status === 400 || status === 401 || status === 403) {
+        if (epoch === startEpoch) storeSession(null);
+        return null;
       }
+      // Rede, 5xx, 429 ou corpo estranho: mantém a sessão e tenta de novo com espera maior.
+      refreshFailures++;
+      backoffUntil = Date.now() + refreshBackoffSeconds() * 1000;
+      window.dispatchEvent(
+        new CustomEvent("orbit-cloud-error", { detail: SERVER_UNREACHABLE }),
+      );
       return null;
     }
   })().finally(() => {
@@ -337,7 +390,13 @@ export async function ensureFreshSession(): Promise<AuthSession | null> {
   const s = getStoredSession();
   if (!s) return null;
   if (s.expiresAt - 60 > nowSec()) return s;
-  return (await refreshSession()) ?? (s.expiresAt > nowSec() ? s : null);
+  if (Date.now() >= backoffUntil) {
+    const next = await refreshSession();
+    if (next) return next;
+  }
+  // refresh recusado limpa a sessão: relê em vez de devolver a antiga
+  const now = getStoredSession();
+  return now && now.expiresAt > nowSec() ? now : null;
 }
 
 async function authedRest(
