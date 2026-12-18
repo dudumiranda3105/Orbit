@@ -15,7 +15,13 @@ import {
 import { listen } from "@tauri-apps/api/event";
 import { isTauri } from "@tauri-apps/api/core";
 import * as api from "./lib/api";
-import { getAuthMode, type AuthMode } from "./lib/supabase";
+import {
+  ensureFreshSession,
+  refreshBackoffSeconds,
+  getAuthMode,
+  getStoredSession,
+  type AuthMode,
+} from "./lib/supabase";
 import { TopBar } from "./components/TopBar";
 import { Home } from "./screens/Home";
 import { Library } from "./screens/Library";
@@ -24,6 +30,14 @@ import { Achievements } from "./screens/Achievements";
 import { Profile } from "./screens/Profile";
 import { Settings } from "./screens/Settings";
 import { Auth } from "./screens/Auth";
+
+const SYNC_TEXT: Record<api.SyncProgress["phase"], string> = {
+  stores: "Procurando jogos instalados…",
+  folders: "Verificando pastas de jogos…",
+  steam: "Sincronizando Steam…",
+  idle: "",
+};
+
 const client = new QueryClient({
   defaultOptions: {
     queries: { retry: false, staleTime: 30000, refetchOnWindowFocus: false },
@@ -78,6 +92,48 @@ function Shell() {
   const client = useQueryClient();
   const [authMode, setAuthMode] = useState<AuthMode>(() => getAuthMode());
   const [syncBar, setSyncBar] = useState<api.SyncProgress | null>(null);
+  const [cloudError, setCloudError] = useState("");
+  useEffect(() => {
+    const onErr = (e: Event) =>
+      setCloudError(String((e as CustomEvent<string>).detail || ""));
+    const onOk = () => setCloudError("");
+    window.addEventListener("orbit-cloud-error", onErr);
+    window.addEventListener("orbit-cloud-ok", onOk);
+    return () => {
+      window.removeEventListener("orbit-cloud-error", onErr);
+      window.removeEventListener("orbit-cloud-ok", onOk);
+    };
+  }, []);
+  useEffect(() => {
+    // renova a sessão do Supabase um pouco antes de vencer
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let alive = true;
+    const schedule = () => {
+      clearTimeout(timer);
+      const s = getStoredSession();
+      if (!s || !s.refreshToken) return;
+      const wait = Math.max(
+        5,
+        refreshBackoffSeconds(),
+        s.expiresAt - 60 - Math.floor(Date.now() / 1000),
+      );
+      timer = setTimeout(
+        () => {
+          void ensureFreshSession().then(() => {
+            if (alive) schedule();
+          });
+        },
+        Math.min(wait, 3000) * 1000,
+      );
+    };
+    schedule();
+    window.addEventListener("orbit-auth", schedule);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+      window.removeEventListener("orbit-auth", schedule);
+    };
+  }, []);
   useEffect(() => {
     const sync = () => setAuthMode(getAuthMode());
     const refresh = () => void client.invalidateQueries();
@@ -133,9 +189,15 @@ function Shell() {
       void syncListener.then((off) => off());
     };
   }, [client]);
+  const cloudBanner = cloudError ? (
+    <div className="global-sync" role="alert">
+      <span>{cloudError}</span>
+    </div>
+  ) : null;
   if (onAuth) {
     return (
       <div className="app-window">
+        {cloudBanner}
         <div className="page-enter" key="auth">
           <Auth />
         </div>
@@ -149,9 +211,10 @@ function Shell() {
   return (
     <div className="app-window">
       <TopBar />
+      {cloudBanner}
       {syncBar && syncBar.phase !== "idle" && (
         <div className="global-sync" role="status">
-          <span>Sincronizando Steam…</span>
+          <span>{SYNC_TEXT[syncBar.phase]}</span>
           <div className="sync-track">
             <b
               className={syncPct === undefined ? "indeterminate" : ""}

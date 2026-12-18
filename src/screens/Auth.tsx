@@ -34,6 +34,7 @@ import {
   fetchCloudProfile,
   getStoredSession,
   getSupabaseConfig,
+  notifyAuthChanged,
   saveCloudProfile,
   saveSupabaseConfig,
   setOfflineBypass,
@@ -143,6 +144,7 @@ export function Auth({ onDone }: { onDone?: () => void }) {
 
   function finish(target = "/") {
     window.dispatchEvent(new Event("orbit-profile-updated"));
+    notifyAuthChanged();
     if (onDone) onDone();
     else navigate(target, { replace: true });
   }

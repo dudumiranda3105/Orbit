@@ -91,20 +91,48 @@ export function setOfflineBypass(enabled: boolean) {
   window.dispatchEvent(new Event("orbit-auth"));
 }
 
+const nowSec = () => Math.floor(Date.now() / 1000);
+
+// Sessão que ainda vale ou que dá para renovar com o refresh token.
+function isUsable(s: AuthSession) {
+  return s.expiresAt > nowSec() || Boolean(s.refreshToken);
+}
+
 export function getAuthMode(): AuthMode {
-  if (getStoredSession()) return "authenticated";
+  const s = getStoredSession();
+  if (s && isUsable(s)) return "authenticated";
   if (isOfflineBypass()) return "offline";
+  // Sem projeto Supabase configurado não existe login: abre direto no modo local.
+  if (!getSupabaseConfig()) return "offline";
   return "unauthenticated";
 }
 
-function storeSession(session: AuthSession | null) {
+// Sobe a cada gravação/limpeza de sessão: uma renovação que começou antes não pode sobrescrever.
+let epoch = 0;
+
+function storeSession(session: AuthSession | null, silent = false) {
+  epoch++;
+  resetRefreshBackoff();
   if (session) {
     localStorage.setItem(SESSION_KEY, JSON.stringify(session));
     localStorage.removeItem(OFFLINE_KEY);
   } else {
     localStorage.removeItem(SESSION_KEY);
   }
+  if (!silent) window.dispatchEvent(new Event("orbit-auth"));
+}
+
+/** Avisa o app que a sessão mudou (usado pela tela de entrada ao terminar a configuração inicial). */
+export function notifyAuthChanged() {
   window.dispatchEvent(new Event("orbit-auth"));
+}
+
+class AuthError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
 }
 
 function translateError(raw: string): string {
@@ -127,7 +155,13 @@ function translateError(raw: string): string {
   if (lower.includes("rate limit") || lower.includes("too many requests")) {
     return "Muitas tentativas. Aguarde um instante e tente de novo.";
   }
-  return raw || "Não foi possível falar com o Supabase.";
+  if (lower.includes("signups not allowed") || lower.includes("signup is disabled")) {
+    return "O cadastro está desativado neste projeto Supabase.";
+  }
+  if (lower.includes("refresh token")) {
+    return "Sua sessão venceu. Entre de novo.";
+  }
+  return "Não foi possível concluir com o Supabase. Tente de novo em instantes.";
 }
 
 interface RawAuthResponse {
@@ -186,16 +220,27 @@ async function authFetch(
       },
     });
   } catch {
-    throw new Error(
+    throw new AuthError(
       "Sem conexão com o Supabase. Verifique a URL e sua internet.",
+      0,
     );
   }
   const text = await res.text();
-  const data: RawAuthResponse = text ? JSON.parse(text) : {};
+  let data: RawAuthResponse = {};
+  try {
+    data = text ? (JSON.parse(text) as RawAuthResponse) : {};
+  } catch {
+    if (!res.ok) {
+      throw new AuthError(
+        `O Supabase respondeu com erro ${res.status}. Tente de novo em instantes.`,
+        res.status,
+      );
+    }
+    throw new AuthError("Resposta inesperada do Supabase. Tente de novo.", res.status);
+  }
   if (!res.ok) {
-    const msg =
-      data.error_description || data.msg || data.message || `Erro HTTP ${res.status}`;
-    throw new Error(translateError(msg));
+    const msg = data.error_description || data.msg || data.message || "";
+    throw new AuthError(translateError(msg), res.status);
   }
   return data;
 }
@@ -210,7 +255,8 @@ export async function signInWithPassword(
   });
   const session = toSession(data);
   if (!session) throw new Error("Resposta de login inválida do Supabase.");
-  storeSession(session);
+  // silencioso: a tela de entrada avisa o app quando terminar o fluxo (notifyAuthChanged)
+  storeSession(session, true);
   return session;
 }
 
@@ -230,7 +276,7 @@ export async function signUpWithPassword(
   });
   const session = toSession(data);
   if (session) {
-    storeSession(session);
+    storeSession(session, true);
     return { session, needsConfirmation: false };
   }
   return { session: null, needsConfirmation: true };
@@ -264,21 +310,145 @@ export interface CloudProfile {
   bio: string;
 }
 
+let refreshing: Promise<AuthSession | null> | null = null;
+let refreshFailures = 0;
+let backoffUntil = 0;
+const BACKOFF_STEPS = [5, 15, 60];
+
+/** Zera a espera entre tentativas (nova sessão, saída da conta e testes). */
+export function resetRefreshBackoff() {
+  refreshFailures = 0;
+  backoffUntil = 0;
+}
+
+/** Segundos até a próxima tentativa de renovação depois de falhas transitórias (0 = sem espera). */
+export function refreshBackoffSeconds(): number {
+  if (refreshFailures === 0) return 0;
+  return BACKOFF_STEPS[Math.min(refreshFailures, BACKOFF_STEPS.length) - 1];
+}
+
+const SERVER_UNREACHABLE =
+  "Não deu pra falar com o servidor agora. Vou tentar de novo daqui a pouco.";
+
+/** Troca o refresh token por uma sessão nova. Devolve null se não deu. */
+export function refreshSession(): Promise<AuthSession | null> {
+  // refresh tokens são de uso único: uma renovação por vez
+  if (refreshing) return refreshing;
+  refreshing = (async () => {
+    const current = getStoredSession();
+    const cfg = getSupabaseConfig();
+    if (!current || !cfg || !current.refreshToken) return null;
+    const startEpoch = epoch;
+    try {
+      const data = await authFetch(
+        "/token?grant_type=refresh_token",
+        {
+          method: "POST",
+          body: JSON.stringify({ refresh_token: current.refreshToken }),
+        },
+        cfg,
+      );
+      const next = toSession({
+        ...data,
+        user: data.user ?? {
+          id: current.user.id,
+          email: current.user.email,
+          user_metadata: { username: current.user.username },
+        },
+      });
+      if (!next) throw new AuthError("Resposta inesperada do Supabase.", 502);
+      if (epoch !== startEpoch) return null; // saiu ou entrou de novo no meio
+      const hadFailures = refreshFailures > 0;
+      refreshFailures = 0;
+      backoffUntil = 0;
+      storeSession(next, true);
+      if (hadFailures) window.dispatchEvent(new Event("orbit-cloud-ok"));
+      return next;
+    } catch (e) {
+      const status = e instanceof AuthError ? e.status : 0;
+      // Só um 400/401/403 do Supabase significa refresh token inválido ou já usado.
+      if (status === 400 || status === 401 || status === 403) {
+        if (epoch === startEpoch) storeSession(null);
+        return null;
+      }
+      // Terminou depois de sair ou entrar de novo: não conta para a sessão nova.
+      if (epoch !== startEpoch) return null;
+      // Rede, 5xx, 429 ou corpo estranho: mantém a sessão e tenta de novo com espera maior.
+      refreshFailures++;
+      backoffUntil = Date.now() + refreshBackoffSeconds() * 1000;
+      window.dispatchEvent(
+        new CustomEvent("orbit-cloud-error", { detail: SERVER_UNREACHABLE }),
+      );
+      return null;
+    }
+  })().finally(() => {
+    refreshing = null;
+  });
+  return refreshing;
+}
+
+/** Renova respeitando a espera depois de falha transitória. */
+async function refreshGated(): Promise<AuthSession | null> {
+  if (Date.now() < backoffUntil) return null;
+  return refreshSession();
+}
+
+/** Renova antes de vencer (margem de 60 s). */
+export async function ensureFreshSession(): Promise<AuthSession | null> {
+  const s = getStoredSession();
+  if (!s) return null;
+  if (s.expiresAt - 60 > nowSec()) return s;
+  const next = await refreshGated();
+  if (next) return next;
+  // refresh recusado limpa a sessão: relê em vez de devolver a antiga
+  const now = getStoredSession();
+  return now && now.expiresAt > nowSec() ? now : null;
+}
+
+async function authedRest(
+  path: string,
+  init: RequestInit,
+  session?: AuthSession | null,
+): Promise<Response> {
+  const cfg = getSupabaseConfig();
+  if (!cfg) throw new Error("sem-config");
+  let active = session ?? (await ensureFreshSession());
+  if (!active) throw new Error(getStoredSession() ? "sem-servidor" : "sem-sessao");
+  const run = (token: string) =>
+    fetch(`${cfg.url}/rest/v1${path}`, {
+      ...init,
+      headers: {
+        "Content-Type": "application/json",
+        apikey: cfg.anonKey,
+        Authorization: `Bearer ${token}`,
+        ...(init.headers || {}),
+      },
+    });
+  let res = await run(active.accessToken);
+  if (res.status === 401) {
+    // se outra chamada já renovou, usa a sessão nova em vez de rotacionar o token de novo
+    const stored = getStoredSession();
+    const next =
+      stored && stored.accessToken !== active.accessToken
+        ? stored
+        : await refreshGated();
+    if (!next) throw new Error(getStoredSession() ? "sem-servidor" : "sem-sessao");
+    active = next;
+    res = await run(active.accessToken);
+  }
+  return res;
+}
+
 export async function fetchCloudProfile(
   session?: AuthSession | null,
 ): Promise<CloudProfile | null> {
   const active = session ?? getStoredSession();
-  const cfg = getSupabaseConfig();
-  if (!active || !cfg) return null;
+  if (!active) return null;
   try {
-    const res = await fetch(
-      `${cfg.url}/rest/v1/profiles?id=eq.${encodeURIComponent(active.user.id)}&select=id,username,bio`,
-      {
-        headers: {
-          apikey: cfg.anonKey,
-          Authorization: `Bearer ${active.accessToken}`,
-        },
-      },
+    const res = await authedRest(
+      `/profiles?id=eq.${encodeURIComponent(active.user.id)}&select=id,username,bio`,
+      {},
+      session ?? undefined,
     );
     if (!res.ok) return null;
     const rows = (await res.json()) as CloudProfile[];
@@ -288,27 +458,53 @@ export async function fetchCloudProfile(
   }
 }
 
+export interface CloudSaveResult {
+  ok: boolean;
+  error?: string;
+}
+
+const CLOUD_FAIL =
+  "Não consegui salvar seu perfil na nuvem. As mudanças ficaram só neste PC.";
+const CLOUD_EXPIRED =
+  "Sua sessão venceu e o perfil não foi para a nuvem. Entre de novo para sincronizar.";
+
 export async function saveCloudProfile(patch: {
   username?: string;
   bio?: string;
-}): Promise<void> {
+}): Promise<CloudSaveResult> {
   const active = getStoredSession();
   const cfg = getSupabaseConfig();
-  if (!active || !cfg) return;
+  // modo local: nada a enviar
+  if (!active || !cfg) return { ok: true };
+  let error: string | null = null;
   try {
-    await fetch(
-      `${cfg.url}/rest/v1/profiles?id=eq.${encodeURIComponent(active.user.id)}`,
+    const res = await authedRest(
+      `/profiles?id=eq.${encodeURIComponent(active.user.id)}`,
       {
         method: "PATCH",
-        headers: {
-          "Content-Type": "application/json",
-          apikey: cfg.anonKey,
-          Authorization: `Bearer ${active.accessToken}`,
-        },
+        headers: { Prefer: "return=representation" },
         body: JSON.stringify(patch),
       },
     );
-  } catch {
-    // best-effort sync when offline
+    if (!res.ok) {
+      error = CLOUD_FAIL;
+    } else {
+      const rows = (await res.json().catch(() => null)) as unknown[] | null;
+      if (!Array.isArray(rows) || rows.length === 0) error = CLOUD_FAIL;
+    }
+  } catch (e) {
+    const m = e instanceof Error ? e.message : "";
+    error =
+      m === "sem-sessao"
+        ? CLOUD_EXPIRED
+        : m === "sem-servidor"
+          ? SERVER_UNREACHABLE
+          : CLOUD_FAIL;
   }
+  if (error) {
+    window.dispatchEvent(new CustomEvent("orbit-cloud-error", { detail: error }));
+    return { ok: false, error };
+  }
+  window.dispatchEvent(new Event("orbit-cloud-ok"));
+  return { ok: true };
 }
