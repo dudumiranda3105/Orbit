@@ -97,8 +97,19 @@ function Shell() {
           pathname.startsWith("/jogo/") ||
           pathname === "/perfil"),
     );
+    document.body.classList.remove("scrolled");
     document.querySelector(".app-window")?.scrollTo(0, 0);
   }, [pathname, onAuth]);
+  useEffect(() => {
+    const scroller = document.querySelector(".app-window");
+    if (!scroller) return;
+    function onScroll() {
+      document.body.classList.toggle("scrolled", scroller!.scrollTop > 12);
+    }
+    onScroll();
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    return () => scroller.removeEventListener("scroll", onScroll);
+  }, [onAuth]);
   useEffect(() => {
     if (!isTauri()) return;
     const events = [
