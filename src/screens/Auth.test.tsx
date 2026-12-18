@@ -147,6 +147,36 @@ it("exibe seleção da Steam após cadastro instantâneo e sincroniza", async ()
         steamId: "76561198000000001",
         personaName: "iSoft",
         installedCount: 7,
+        users: [
+          {
+            steamId: "76561198000000001",
+            personaName: "iSoft",
+            accountName: "ysoftzx",
+            mostRecent: true,
+            avatar: null,
+          },
+          {
+            steamId: "76561198000000002",
+            personaName: "Dudinha",
+            accountName: "dudinha_018",
+            mostRecent: false,
+            avatar: null,
+          },
+        ],
+      };
+    }
+    if (cmd === "get_settings") {
+      return {
+        theme: "dark",
+        accent: "#8b5cf6",
+        startScreen: "home",
+        notifyCard: true,
+        notifyWindows: true,
+        notifySound: true,
+        notifyPosition: "bottom-right",
+        autostart: true,
+        steamId: null,
+        steamLocked: false,
       };
     }
     return undefined;
@@ -174,14 +204,18 @@ it("exibe seleção da Steam após cadastro instantâneo e sincroniza", async ()
   fireEvent.click(screen.getByRole("button", { name: "Criar conta" }));
 
   await screen.findByText("Conectar plataformas");
-  await screen.findByText(/Conta detectada: iSoft/);
+  await screen.findByText(/2 contas encontradas/);
+  await screen.findByText(/não poderá ser alterada/);
+  fireEvent.click(screen.getByRole("radio", { name: /Dudinha/ }));
   fireEvent.click(
-    screen.getByRole("button", { name: /Conectar Steam e sincronizar/ }),
+    screen.getByRole("button", {
+      name: /Vincular conta principal e sincronizar/,
+    }),
   );
 
   await waitFor(() =>
     expect(invoke).toHaveBeenCalledWith("set_settings", {
-      patch: { steamId: "76561198000000001" },
+      patch: { steamId: "76561198000000002", steamLocked: true },
     }),
   );
   await waitFor(() => expect(invoke).toHaveBeenCalledWith("sync_now"));

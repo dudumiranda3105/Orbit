@@ -6,7 +6,11 @@ use crate::{
     },
     emu, merge,
     secrets::{self, SecretKey},
-    sources::{epic, folders as scan, gog, steam_api::SteamApi, steam_local},
+    sources::{
+        epic, folders as scan, gog,
+        steam_api::{SteamApi, SteamPublic},
+        steam_local,
+    },
     stats,
     sync::{self, StorePaths, SyncDeps},
     toast, tracker,
@@ -45,6 +49,8 @@ pub struct Settings {
     pub notify_position: String,
     pub autostart: bool,
     pub steam_id: Option<String>,
+    #[serde(default)]
+    pub steam_locked: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -58,6 +64,7 @@ impl Default for Settings {
             notify_position: "bottom-right".into(),
             autostart: true,
             steam_id: None,
+            steam_locked: false,
         }
     }
 }
@@ -386,22 +393,47 @@ fn recent_sessions_inner(db: &Db, limit: usize) -> AppResult<Vec<SessionView>> {
 pub fn recent_sessions(state: App, limit: Option<usize>) -> AppResult<Vec<SessionView>> {
     recent_sessions_inner(&state.db, limit.unwrap_or(100))
 }
+async fn seed_profile_from_summary(
+    db: &Db,
+    summary: crate::sources::steam_api::PlayerSummary,
+) -> AppResult<()> {
+    let p = profile::get(db)?;
+    if (p.name.trim().is_empty() || p.name == "Jogador")
+        && !settings::get::<bool>(db, "profileEdited")?.unwrap_or(false)
+    {
+        profile::update(
+            db,
+            &profile::ProfilePatch {
+                name: Some(summary.name),
+                avatar: p
+                    .avatar
+                    .is_none()
+                    .then_some((!summary.avatar_url.is_empty()).then_some(summary.avatar_url))
+                    .flatten()
+                    .map(Some),
+                ..Default::default()
+            },
+        )?;
+    }
+    Ok(())
+}
 async fn seed_profile(db: &Db, api: &SteamApi, id: &str) -> AppResult<()> {
     let p = profile::get(db)?;
     if (p.name.trim().is_empty() || p.name == "Jogador")
         && !settings::get::<bool>(db, "profileEdited")?.unwrap_or(false)
     {
         let summary = api.player_summary(id).await?;
-        if !settings::get::<bool>(db, "profileEdited")?.unwrap_or(false) {
-            profile::update(
-                db,
-                &profile::ProfilePatch {
-                    name: Some(summary.name),
-                    avatar: p.avatar.is_none().then_some(Some(summary.avatar_url)),
-                    ..Default::default()
-                },
-            )?;
-        }
+        seed_profile_from_summary(db, summary).await?;
+    }
+    Ok(())
+}
+async fn seed_profile_public(db: &Db, public: &SteamPublic, id: &str) -> AppResult<()> {
+    let p = profile::get(db)?;
+    if (p.name.trim().is_empty() || p.name == "Jogador")
+        && !settings::get::<bool>(db, "profileEdited")?.unwrap_or(false)
+    {
+        let summary = public.profile_summary(id).await?;
+        seed_profile_from_summary(db, summary).await?;
     }
     Ok(())
 }
@@ -513,9 +545,7 @@ pub fn autostart(app: &AppHandle, enabled: bool) -> AppResult<()> {
     }
     Ok(())
 }
-#[tauri::command]
-pub async fn set_settings(app: AppHandle, state: App<'_>, patch: Value) -> AppResult<()> {
-    let old = prefs(&state.db)?;
+fn merge_settings_patch(old: &Settings, patch: &Value) -> AppResult<Settings> {
     let mut v = json!(old);
     v.as_object_mut().unwrap().extend(
         patch
@@ -536,20 +566,41 @@ pub async fn set_settings(app: AppHandle, state: App<'_>, patch: Value) -> AppRe
     {
         return Err(err("Configuração inválida"));
     }
+    if let Some(id) = s.steam_id.as_deref() {
+        let trimmed = id.trim();
+        s.steam_id = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
+    }
+    if old.steam_locked {
+        if !s.steam_locked || s.steam_id != old.steam_id {
+            return Err(err(
+                "A conta principal da Steam já foi vinculada e não pode ser alterada",
+            ));
+        }
+    } else if s.steam_locked && s.steam_id.is_none() {
+        return Err(err(
+            "Selecione uma conta principal da Steam antes de vincular",
+        ));
+    }
+    Ok(s)
+}
+#[tauri::command]
+pub async fn set_settings(app: AppHandle, state: App<'_>, patch: Value) -> AppResult<()> {
+    let old = prefs(&state.db)?;
+    let mut s = merge_settings_patch(&old, &patch)?;
     if s.steam_id != old.steam_id {
         if let Some(id) = s.steam_id.as_deref() {
-            s.steam_id = if id.trim().is_empty() {
-                None
-            } else if id.bytes().all(|b| b.is_ascii_digit()) {
-                Some(id.into())
-            } else {
-                Some(
-                    steam()?
-                        .ok_or_else(|| err("Informe a chave da Steam"))?
-                        .resolve_steam_id(id)
-                        .await?,
-                )
-            };
+            if !id.bytes().all(|b| b.is_ascii_digit()) {
+                let resolved = if let Some(api) = steam()? {
+                    api.resolve_steam_id(id).await?
+                } else {
+                    SteamPublic::default().resolve_steam_id(id).await?
+                };
+                s.steam_id = Some(resolved);
+            }
         }
     }
     if old.autostart != s.autostart {
@@ -585,10 +636,12 @@ fn steam_status_detail(
     profile_name: Option<&str>,
     sync_error: Option<&str>,
 ) -> Value {
-    let (state, detail) = if !key {
-        ("missing_key", "Informe a chave da Steam".to_string())
-    } else if user.is_none() {
-        ("not_found", "Informe o perfil da Steam".to_string())
+    let (state, detail) = if user.is_none() {
+        if !key {
+            ("missing_key", "Selecione sua conta principal da Steam".to_string())
+        } else {
+            ("not_found", "Informe o perfil da Steam".to_string())
+        }
     } else if let Some(err) = sync_error.filter(|s| !s.trim().is_empty()) {
         ("error", err.to_string())
     } else {
@@ -598,7 +651,7 @@ fn steam_status_detail(
         };
         ("connected", label)
     };
-    json!({"kind":"steam","state":state,"detail":detail,"count":count})
+    json!({"kind":"steam","state":state,"detail":detail,"count":count,"hasKey":key})
 }
 #[tauri::command]
 pub fn account_status(state: App) -> AppResult<Vec<Value>> {
@@ -608,13 +661,26 @@ pub fn account_status(state: App) -> AppResult<Vec<Value>> {
             .query_row("SELECT count(*) FROM sources WHERE kind='steam'", [], |r| {
                 r.get(0)
             })?;
+    let s = prefs(db)?;
+    let local_name = s.steam_id.as_deref().and_then(|id| {
+        steam_local::find_steam_dir()
+            .and_then(|dir| {
+                steam_local::list_users(&dir)
+                    .into_iter()
+                    .find(|u| u.steam_id == id)
+            })
+            .map(|u| u.persona_name)
+    });
     let p = profile::get(db).ok();
+    let display_name = local_name
+        .as_deref()
+        .or_else(|| p.as_ref().map(|v| v.name.as_str()));
     let sync_error: Option<String> = settings::get(db, "steamSyncError")?;
     let mut list = vec![steam_status_detail(
         steam()?.is_some(),
-        prefs(db)?.steam_id.as_deref(),
+        s.steam_id.as_deref(),
         count,
-        p.as_ref().map(|v| v.name.as_str()),
+        display_name,
         sync_error.as_deref(),
     )];
     for (kind, path) in [
@@ -845,9 +911,33 @@ pub fn test_toast(app: AppHandle, state: App) -> AppResult<()> {
     toast::show(&app, &a, &prefs(&state.db)?)
 }
 #[tauri::command]
-pub fn detect_steam() -> Value {
+pub fn detect_steam(app: AppHandle) -> Value {
     let steam_dir = steam_local::find_steam_dir();
-    let user = steam_dir.as_deref().and_then(steam_local::detect_user);
+    let images_dir = app.path().app_data_dir().ok().map(|d| d.join("images"));
+    let users = steam_dir
+        .as_deref()
+        .map(steam_local::list_users)
+        .unwrap_or_default();
+    let first = users.first().cloned();
+    let user_values: Vec<Value> = users
+        .into_iter()
+        .map(|u| {
+            let avatar = u.avatar_path.as_deref().and_then(|src| {
+                let dir = images_dir.as_deref()?;
+                std::fs::create_dir_all(dir).ok()?;
+                let dest = dir.join(format!("steam-avatar-{}.png", u.steam_id));
+                std::fs::copy(src, &dest).ok()?;
+                Some(dest.display().to_string())
+            });
+            json!({
+                "steamId": u.steam_id,
+                "personaName": u.persona_name,
+                "accountName": u.account_name,
+                "mostRecent": u.most_recent,
+                "avatar": avatar,
+            })
+        })
+        .collect();
     let installed_count = steam_dir
         .as_deref()
         .and_then(|d| steam_local::installed_games(d).ok())
@@ -855,17 +945,21 @@ pub fn detect_steam() -> Value {
     json!({
         "found": steam_dir.is_some(),
         "steamDir": steam_dir.map(|d| d.display().to_string()),
-        "steamId": user.as_ref().map(|u| u.steam_id.clone()),
-        "personaName": user.map(|u| u.persona_name),
+        "steamId": first.as_ref().map(|u| u.steam_id.clone()),
+        "personaName": first.map(|u| u.persona_name),
         "installedCount": installed_count,
+        "users": user_values,
     })
 }
 fn ensure_local_steam_id(db: &Db, steam_dir: Option<&Path>) -> AppResult<Option<String>> {
     let mut s = prefs(db)?;
     if s.steam_id.is_none() {
-        if let Some(user) = steam_dir.and_then(steam_local::detect_user) {
-            s.steam_id = Some(user.steam_id);
-            settings::set(db, "settings", &s)?;
+        if let Some(dir) = steam_dir {
+            let users = steam_local::list_users(dir);
+            if users.len() == 1 {
+                s.steam_id = Some(users[0].steam_id.clone());
+                settings::set(db, "settings", &s)?;
+            }
         }
     }
     Ok(s.steam_id)
@@ -961,14 +1055,23 @@ pub async fn synchronize(app: AppHandle, local: bool) -> AppResult<()> {
                     let _ = settings::set(&db, "steamSyncError", &Some(e.to_string()));
                     return Err(e);
                 }
-                if let (Some(sdir), Some(idir)) =
-                    (deps.paths.steam_dir.as_deref(), images_dir.as_deref())
-                {
-                    let _ = cache_local_steam_art(&db, sdir, idir);
+            } else {
+                let public = SteamPublic::default();
+                if let Err(e) = seed_profile_public(&db, &public, id).await {
+                    eprintln!("Orbit: {e}");
                 }
-                let _ = settings::set::<Option<String>>(&db, "steamSyncError", &None);
-                let _ = app.emit("library-changed", ());
+                if let Err(e) = sync::steam_public_sync(&deps, &public, progress).await {
+                    let _ = settings::set(&db, "steamSyncError", &Some(e.to_string()));
+                    return Err(e);
+                }
             }
+            if let (Some(sdir), Some(idir)) =
+                (deps.paths.steam_dir.as_deref(), images_dir.as_deref())
+            {
+                let _ = cache_local_steam_art(&db, sdir, idir);
+            }
+            let _ = settings::set::<Option<String>>(&db, "steamSyncError", &None);
+            let _ = app.emit("library-changed", ());
         }
         Ok(())
     }
@@ -1176,5 +1279,62 @@ mod tests {
 
         let serialized = json!(card(&db, row).unwrap());
         assert_eq!(serialized["steamAppid"], 5228920);
+    }
+
+    #[test]
+    fn steam_locked_prevents_changing_or_unlocking_primary_account() {
+        let initial = Settings::default();
+        let locked = merge_settings_patch(
+            &initial,
+            &json!({"steamId": "76561199078333878", "steamLocked": true}),
+        )
+        .unwrap();
+        assert_eq!(locked.steam_id.as_deref(), Some("76561199078333878"));
+        assert!(locked.steam_locked);
+
+        // Alterar tema continua permitido com a conta travada
+        let theme_only = merge_settings_patch(&locked, &json!({"theme": "light"})).unwrap();
+        assert_eq!(theme_only.theme, "light");
+        assert!(theme_only.steam_locked);
+
+        // Trocar steamId falha
+        let err = merge_settings_patch(&locked, &json!({"steamId": "76561198246739894"}))
+            .err()
+            .unwrap();
+        assert!(err.to_string().contains("não pode ser alterada"));
+
+        // Destravar falha
+        let err = merge_settings_patch(&locked, &json!({"steamLocked": false}))
+            .err()
+            .unwrap();
+        assert!(err.to_string().contains("não pode ser alterada"));
+
+        // Travar sem escolher conta falha
+        let err = merge_settings_patch(&initial, &json!({"steamLocked": true}))
+            .err()
+            .unwrap();
+        assert!(err.to_string().contains("Selecione uma conta principal"));
+    }
+
+    #[test]
+    fn ensure_local_steam_id_does_not_auto_pick_when_multiple_accounts_exist() {
+        let db = Db::open_in_memory().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let steam_dir = tmp.path().join("Steam");
+        std::fs::create_dir_all(steam_dir.join("config")).unwrap();
+        std::fs::write(
+            steam_dir.join("config").join("loginusers.vdf"),
+            r#"
+"users"
+{
+    "76561199078333878" { "PersonaName" "iSoft" "AutoLogin" "1" }
+    "76561198246739894" { "PersonaName" "Akenaton71" "AutoLogin" "0" }
+}
+"#,
+        )
+        .unwrap();
+
+        let id = ensure_local_steam_id(&db, Some(&steam_dir)).unwrap();
+        assert_eq!(id, None);
     }
 }

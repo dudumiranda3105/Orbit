@@ -13,16 +13,19 @@ import {
   LockSimple,
   UploadSimple,
   User,
+  WarningCircle,
 } from "@phosphor-icons/react";
 import logo from "../assets/logo.png";
 import {
   detectSteam,
   getProfile,
+  getSettings,
   pickImage,
   setSecret,
   setSettings,
   syncNow,
   updateProfile,
+  type LocalSteamUser,
   type SteamDetection,
   type SyncProgress,
 } from "../lib/api";
@@ -75,8 +78,11 @@ export function Auth({ onDone }: { onDone?: () => void }) {
 
   const [steamInfo, setSteamInfo] = useState<SteamDetection | null>(null);
   const [steamSelected, setSteamSelected] = useState(true);
+  const [selectedSteamId, setSelectedSteamId] = useState("");
+  const [steamLocked, setSteamLocked] = useState(false);
   const [showSteamKey, setShowSteamKey] = useState(false);
   const [steamApiKey, setSteamApiKey] = useState("");
+  const [syncError, setSyncError] = useState("");
   const [syncProg, setSyncProg] = useState<SyncProgress>({
     phase: "stores",
     done: 0,
@@ -91,19 +97,33 @@ export function Auth({ onDone }: { onDone?: () => void }) {
   useEffect(() => {
     if (step !== "connect") return;
     let active = true;
-    void detectSteam()
-      .then((info) => {
-        if (active && info) setSteamInfo(info);
-      })
-      .catch(() => {});
-    void getProfile()
-      .then((p) => {
-        if (!active || !p) return;
+    void Promise.all([
+      detectSteam().catch(() => null),
+      getSettings().catch(() => null),
+      getProfile().catch(() => null),
+    ]).then(([info, st, p]) => {
+      if (!active) return;
+      if (info) setSteamInfo(info);
+      const locked = Boolean(st?.steamLocked && st?.steamId);
+      setSteamLocked(locked);
+      const users = info?.users ?? [];
+      if (locked && st?.steamId) {
+        setSelectedSteamId(st.steamId);
+      } else if (st?.steamId && users.some((u) => u.steamId === st.steamId)) {
+        setSelectedSteamId(st.steamId);
+      } else if (users.length === 1) {
+        setSelectedSteamId(users[0].steamId);
+      } else if (users.length === 0 && info?.steamId) {
+        setSelectedSteamId(info.steamId);
+      } else if (st?.steamId) {
+        setSelectedSteamId(st.steamId);
+      }
+      if (p) {
         if (!username && p.name && p.name !== "Jogador") setUsername(p.name);
         if (p.avatar) setOnbAvatar(p.avatar);
         if (p.bio) setOnbBio(p.bio);
-      })
-      .catch(() => {});
+      }
+    });
     return () => {
       active = false;
     };
@@ -249,6 +269,7 @@ export function Auth({ onDone }: { onDone?: () => void }) {
 
   async function handleConnectSteam() {
     setError("");
+    setSyncError("");
     const cleanName = username.trim();
     if (cleanName || onbAvatar || onbBio.trim()) {
       try {
@@ -269,20 +290,25 @@ export function Auth({ onDone }: { onDone?: () => void }) {
       finish("/");
       return;
     }
+    const chosenId = selectedSteamId.trim() || steamInfo?.steamId || "";
+    if (!steamLocked && !chosenId) {
+      setError("Selecione qual conta da Steam será a sua conta principal.");
+      return;
+    }
     setStep("syncing");
     setSyncProg({ phase: "stores", done: 0, total: 0, error: null });
     try {
       if (steamApiKey.trim()) {
         await setSecret("steamApiKey", steamApiKey.trim());
       }
-      if (steamInfo?.steamId) {
-        await setSettings({ steamId: steamInfo.steamId });
+      if (!steamLocked && chosenId) {
+        await setSettings({ steamId: chosenId, steamLocked: true });
       }
       await syncNow();
-    } catch {
-      // local games are already synced even if Web API key is absent
+      finish("/biblioteca");
+    } catch (err) {
+      setSyncError(err instanceof Error ? err.message : String(err));
     }
-    finish("/biblioteca");
   }
 
   function continueOffline() {
@@ -564,10 +590,12 @@ export function Auth({ onDone }: { onDone?: () => void }) {
                 <b>Steam</b>
                 <span>
                   {steamInfo?.found
-                    ? steamInfo.personaName
-                      ? `Conta detectada: ${steamInfo.personaName} · ${steamInfo.installedCount} jogos no PC`
-                      : `Steam detectada · ${steamInfo.installedCount} jogos no PC`
-                    : "Sincronize seus jogos instalados e conquistas da Steam."}
+                    ? (steamInfo.users?.length ?? 0) > 1
+                      ? `${steamInfo.users!.length} contas encontradas · ${steamInfo.installedCount} jogos no PC`
+                      : steamInfo.personaName
+                        ? `Conta detectada: ${steamInfo.personaName} · ${steamInfo.installedCount} jogos no PC`
+                        : `Steam detectada · ${steamInfo.installedCount} jogos no PC`
+                    : "Sincronize seus jogos instalados, horas e conquistas da Steam."}
                 </span>
               </div>
               <div className={"platform-check" + (steamSelected ? " on" : "")}>
@@ -577,15 +605,115 @@ export function Auth({ onDone }: { onDone?: () => void }) {
 
             {steamSelected && (
               <div className="connect-extra">
+                {steamLocked ? (
+                  <div className="steam-locked-box">
+                    <LockSimple size={18} weight="fill" />
+                    <div>
+                      <b>
+                        {steamInfo?.users?.find(
+                          (u) => u.steamId === selectedSteamId,
+                        )?.personaName || selectedSteamId}
+                      </b>
+                      <span>
+                        Conta principal vinculada permanentemente (
+                        {selectedSteamId}).
+                      </span>
+                    </div>
+                  </div>
+                ) : (steamInfo?.users?.length ?? 0) > 0 ? (
+                  <div className="steam-users-wrap">
+                    <div className="lbl">
+                      Escolha sua conta principal da Steam
+                    </div>
+                    <div
+                      className="steam-users"
+                      role="radiogroup"
+                      aria-label="Conta principal da Steam"
+                    >
+                      {(steamInfo?.users ?? []).map((u: LocalSteamUser) => {
+                        const on = selectedSteamId === u.steamId;
+                        return (
+                          <button
+                            key={u.steamId}
+                            type="button"
+                            role="radio"
+                            aria-checked={on}
+                            className={"steam-user-opt" + (on ? " on" : "")}
+                            onClick={() => {
+                              setSelectedSteamId(u.steamId);
+                              setError("");
+                            }}
+                          >
+                            <div
+                              className="av steam-user-av"
+                              style={background(u.avatar)}
+                            >
+                              {!u.avatar &&
+                                (u.personaName[0] || u.accountName[0] || "S")}
+                            </div>
+                            <div className="steam-user-tx">
+                              <div className="steam-user-top">
+                                <b>{u.personaName || u.accountName}</b>
+                                {u.mostRecent && (
+                                  <span className="steam-tag">Recente</span>
+                                )}
+                              </div>
+                              <span>
+                                {u.accountName ? `@${u.accountName} · ` : ""}
+                                {u.steamId}
+                              </span>
+                            </div>
+                            <div
+                              className={
+                                "platform-check" + (on ? " on" : "")
+                              }
+                            >
+                              {on && <CheckCircle size={20} weight="fill" />}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <p className="steam-lock-warn">
+                      <LockSimple size={15} weight="bold" />
+                      Atenção: depois de vincular sua conta principal da Steam,
+                      ela não poderá ser alterada.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="steam-users-wrap">
+                    <div className="field">
+                      <label htmlFor="onb-steam-id">
+                        Perfil Steam principal (ID, link ou nome)
+                      </label>
+                      <input
+                        id="onb-steam-id"
+                        placeholder="Ex.: 76561199078333878 ou link do perfil"
+                        value={selectedSteamId}
+                        onChange={(e) => {
+                          setSelectedSteamId(e.target.value);
+                          setError("");
+                        }}
+                      />
+                    </div>
+                    <p className="steam-lock-warn">
+                      <LockSimple size={15} weight="bold" />
+                      Atenção: depois de vincular sua conta principal da Steam,
+                      ela não poderá ser alterada.
+                    </p>
+                  </div>
+                )}
+
                 <button
                   type="button"
                   className="auth-link"
+                  style={{ marginTop: 12 }}
                   onClick={() => setShowSteamKey((v) => !v)}
                 >
                   <Key size={16} />
                   {showSteamKey
                     ? "Ocultar chave da Steam Web API"
-                    : "Opcional: adicionar chave da Steam Web API (biblioteca completa e conquistas)"}
+                    : "Opcional: chave da Steam Web API (para jogos não instalados)"}
                 </button>
                 {showSteamKey && (
                   <div className="field" style={{ marginTop: 10 }}>
@@ -603,6 +731,8 @@ export function Auth({ onDone }: { onDone?: () => void }) {
               </div>
             )}
 
+            {error && <p role="alert">{error}</p>}
+
             <button
               type="button"
               className="btn acc auth-submit"
@@ -610,7 +740,9 @@ export function Auth({ onDone }: { onDone?: () => void }) {
               onClick={() => void handleConnectSteam()}
             >
               {steamSelected
-                ? "Conectar Steam e sincronizar"
+                ? steamLocked
+                  ? "Sincronizar Steam"
+                  : "Vincular conta principal e sincronizar"
                 : "Entrar no Orbit"}
               <ArrowRight size={18} weight="bold" />
             </button>
@@ -632,26 +764,67 @@ export function Auth({ onDone }: { onDone?: () => void }) {
             <div className="sync-card-head">
               <SourceIcon kind="steam" size={28} />
               <div>
-                <h2>Sincronizando Steam</h2>
-                <p>{PHASE_TEXT[syncProg.phase] || "Lendo seus jogos…"}</p>
+                <h2>
+                  {syncError ? "Aviso na sincronização" : "Sincronizando Steam"}
+                </h2>
+                <p>
+                  {syncError
+                    ? "Os jogos instalados foram lidos, mas houve um aviso ao buscar horas e conquistas:"
+                    : PHASE_TEXT[syncProg.phase] || "Lendo seus jogos…"}
+                </p>
               </div>
             </div>
-            <div
-              className="sync-track"
-              role="progressbar"
-              aria-valuenow={syncPct}
-              aria-valuemin={0}
-              aria-valuemax={100}
-            >
-              <b
-                className={syncPct === undefined ? "indeterminate" : ""}
-                style={syncPct !== undefined ? { width: syncPct + "%" } : undefined}
-              />
-            </div>
-            {syncProg.total > 0 && (
-              <small className="sync-count">
-                {syncProg.done} de {syncProg.total}
-              </small>
+            {syncError ? (
+              <>
+                <p role="alert" className="sync-err-box">
+                  <WarningCircle size={18} weight="fill" />
+                  <span>{syncError}</span>
+                </p>
+                <div className="sync-err-actions">
+                  <button
+                    type="button"
+                    className="btn soft sm"
+                    onClick={() => {
+                      setSyncError("");
+                      setStep("connect");
+                    }}
+                  >
+                    Voltar
+                  </button>
+                  <button
+                    type="button"
+                    className="btn acc sm"
+                    onClick={() => finish("/biblioteca")}
+                  >
+                    Ir para a biblioteca
+                    <ArrowRight size={16} weight="bold" />
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div
+                  className="sync-track"
+                  role="progressbar"
+                  aria-valuenow={syncPct}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                >
+                  <b
+                    className={syncPct === undefined ? "indeterminate" : ""}
+                    style={
+                      syncPct !== undefined
+                        ? { width: syncPct + "%" }
+                        : undefined
+                    }
+                  />
+                </div>
+                {syncProg.total > 0 && (
+                  <small className="sync-count">
+                    {syncProg.done} de {syncProg.total}
+                  </small>
+                )}
+              </>
             )}
           </div>
         )}

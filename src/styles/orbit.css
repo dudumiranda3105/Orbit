@@ -2613,6 +2613,157 @@ header {
 .connect-extra {
   margin-top: 14px;
 }
+.connect-card {
+  max-width: 620px;
+}
+.steam-users-wrap {
+  margin-top: 14px;
+}
+.steam-users-wrap .lbl {
+  margin-bottom: 8px;
+}
+.steam-users {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+@media (max-width: 560px) {
+  .steam-users {
+    grid-template-columns: 1fr;
+  }
+}
+.steam-user-opt {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  background: var(--bg);
+  border: 1.5px solid var(--line);
+  text-align: left;
+  color: var(--ink);
+  transition:
+    border-color 0.25s ease,
+    background-color 0.25s ease,
+    transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.steam-user-opt:hover {
+  filter: none;
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  transform: translateY(-1px);
+}
+.steam-user-opt.on {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg));
+}
+.steam-user-av {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  font-size: 15px;
+  flex: none;
+}
+.steam-user-tx {
+  flex: 1;
+  min-width: 0;
+}
+.steam-user-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.steam-user-top b {
+  font: 600 14.5px var(--head);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.steam-user-tx > span {
+  display: block;
+  font-size: 12.5px;
+  color: var(--mute);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.steam-tag {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  flex: none;
+}
+.steam-lock-warn {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin-top: 10px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--mute);
+}
+.steam-lock-warn svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--accent);
+}
+.steam-locked-box {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+}
+.steam-locked-box b {
+  display: block;
+  font: 600 14.5px var(--head);
+}
+.steam-locked-box span {
+  font-size: 12.5px;
+  color: var(--mute);
+}
+.steam-lock-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--surface2);
+  color: var(--ink);
+  flex: none;
+}
+.cfg-steam-box {
+  margin: 0 0 14px;
+}
+.sync-err-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: color-mix(in srgb, #ed7278 12%, var(--bg));
+  border: 1px solid color-mix(in srgb, #ed7278 35%, transparent);
+  color: #ed7278;
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+.sync-err-box svg {
+  flex: none;
+  margin-top: 2px;
+}
+.sync-err-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 16px;
+}
 .sync-card-head {
   display: flex;
   align-items: center;

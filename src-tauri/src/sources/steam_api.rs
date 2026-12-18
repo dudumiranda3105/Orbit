@@ -28,6 +28,13 @@ pub struct PlayerSummary {
     pub avatar_url: String,
 }
 
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PublicGameStats {
+    pub playtime_minutes: Option<u32>,
+    pub schema: Vec<SchemaAch>,
+    pub unlocks: Vec<PlayerAch>,
+}
+
 const MIN_GAP: Duration = Duration::from_millis(250);
 const TIMEOUT: Duration = Duration::from_secs(20);
 const KEY_MSG: &str = "chave da Steam recusada";
@@ -342,6 +349,261 @@ fn percent_value(v: &Value) -> Option<f64> {
         .or_else(|| v.as_str()?.trim().parse::<f64>().ok())
 }
 
+/// Cliente público da Steam Community (sem chave da Web API) para sincronização automática
+/// de perfil, horas jogadas, conquistas e raridade global.
+pub struct SteamPublic {
+    client: reqwest::Client,
+    community_base: String,
+    api_base: String,
+    last_request: Mutex<Option<Instant>>,
+}
+
+impl Default for SteamPublic {
+    fn default() -> Self {
+        Self::new("https://steamcommunity.com", "https://api.steampowered.com")
+    }
+}
+
+impl SteamPublic {
+    pub fn new(community_base: &str, api_base: &str) -> Self {
+        let client = reqwest::Client::builder()
+            .timeout(TIMEOUT)
+            .build()
+            .expect("cliente HTTP público da Steam");
+        Self {
+            client,
+            community_base: community_base.trim_end_matches('/').to_string(),
+            api_base: api_base.trim_end_matches('/').to_string(),
+            last_request: Mutex::new(None),
+        }
+    }
+
+    async fn throttle(&self) {
+        let mut last = self.last_request.lock().await;
+        if let Some(prev) = *last {
+            let elapsed = prev.elapsed();
+            if elapsed < MIN_GAP {
+                sleep(MIN_GAP - elapsed).await;
+            }
+        }
+        *last = Some(Instant::now());
+    }
+
+    async fn get_raw(&self, url: &str) -> AppResult<(reqwest::StatusCode, String)> {
+        self.throttle().await;
+        let response = self
+            .client
+            .get(url)
+            .send()
+            .await
+            .map_err(|e| AppError::Http(e.without_url()))?;
+        let status = response.status();
+        let body = response
+            .text()
+            .await
+            .map_err(|e| AppError::Http(e.without_url()))?;
+        Ok((status, body))
+    }
+
+    /// Resolve vanity URL ou URL de perfil via XML público da Steam Community (sem chave).
+    pub async fn resolve_steam_id(&self, input: &str) -> AppResult<String> {
+        let text = input.trim().trim_end_matches('/');
+        let not_found = || AppError::NotFound(NOT_FOUND_MSG.into());
+        let vanity = match text.split('/').filter(|s| !s.is_empty()).collect::<Vec<_>>() {
+            segments if segments.len() > 1 => {
+                let i = segments
+                    .iter()
+                    .position(|s| *s == "profiles" || *s == "id")
+                    .ok_or_else(not_found)?;
+                let value = segments.get(i + 1).copied().unwrap_or("");
+                let value = value.split(['?', '#']).next().unwrap_or("");
+                if segments[i] == "profiles" {
+                    return if is_steam_id(value) {
+                        Ok(value.to_string())
+                    } else {
+                        Err(not_found())
+                    };
+                }
+                value.to_string()
+            }
+            _ => text.to_string(),
+        };
+        if is_steam_id(&vanity) {
+            return Ok(vanity);
+        }
+        if vanity.is_empty() || vanity.contains('/') {
+            return Err(not_found());
+        }
+        let url = format!("{}/id/{vanity}/?xml=1", self.community_base);
+        let (status, body) = self.get_raw(&url).await?;
+        if !status.is_success() {
+            return Err(not_found());
+        }
+        xml_tag(&body, "steamID64")
+            .filter(|id| is_steam_id(id))
+            .ok_or_else(not_found)
+    }
+
+    pub async fn profile_summary(&self, steam_id: &str) -> AppResult<PlayerSummary> {
+        let url = format!("{}/profiles/{steam_id}/?xml=1", self.community_base);
+        let (status, body) = self.get_raw(&url).await?;
+        if !status.is_success() {
+            return Err(AppError::Api(format!(
+                "a Steam respondeu com erro HTTP {}",
+                status.as_u16()
+            )));
+        }
+        let name = xml_tag(&body, "steamID").unwrap_or_default();
+        let avatar_url = xml_tag(&body, "avatarFull").unwrap_or_default();
+        if name.is_empty() && avatar_url.is_empty() {
+            return Err(AppError::NotFound(NOT_FOUND_MSG.into()));
+        }
+        Ok(PlayerSummary { name, avatar_url })
+    }
+
+    pub async fn game_stats(&self, steam_id: &str, appid: u32) -> AppResult<PublicGameStats> {
+        let url = format!(
+            "{}/profiles/{steam_id}/stats/{appid}/?tab=achievements&xml=1&l=brazilian",
+            self.community_base
+        );
+        let (status, body) = self.get_raw(&url).await?;
+        if status.as_u16() == 400 || status.as_u16() == 404 {
+            return Ok(PublicGameStats::default());
+        }
+        if status.as_u16() == 429 {
+            return Err(AppError::Api(
+                "a Steam limitou as requisições, tente de novo em instantes".into(),
+            ));
+        }
+        if !status.is_success() {
+            return Err(AppError::Api(format!(
+                "a Steam respondeu com erro HTTP {}",
+                status.as_u16()
+            )));
+        }
+        if !body.contains("<playerstats") {
+            return Ok(PublicGameStats::default());
+        }
+        if let Some(err) = xml_tag(&body, "error") {
+            let low = err.to_lowercase();
+            if low.contains("private") || low.contains("not public") {
+                return Err(AppError::Api(PRIVATE_MSG.into()));
+            }
+            return Ok(PublicGameStats::default());
+        }
+        if let Some(privacy) = xml_tag(&body, "privacyState") {
+            if !privacy.eq_ignore_ascii_case("public") {
+                return Err(AppError::Api(PRIVATE_MSG.into()));
+            }
+        }
+        let playtime_minutes = xml_tag(&body, "hoursPlayed")
+            .and_then(|s| s.replace(',', "").trim().parse::<f64>().ok())
+            .filter(|h| *h > 0.0)
+            .map(|h| (h * 60.0).round() as u32);
+
+        let mut schema = Vec::new();
+        let mut unlocks = Vec::new();
+        let mut cursor = body.as_str();
+        while let Some(start) = cursor.find("<achievement") {
+            let rest = &cursor[start..];
+            let next_byte = rest.as_bytes().get("<achievement".len()).copied();
+            if !matches!(next_byte, Some(b' ' | b'>' | b'\t' | b'\r' | b'\n')) {
+                cursor = &rest["<achievement".len()..];
+                continue;
+            }
+            let Some(open_end) = rest.find('>') else {
+                break;
+            };
+            let open_tag = &rest[..open_end];
+            let closed = open_tag.contains("closed=\"1\"") || open_tag.contains("closed='1'");
+            let after_open = &rest[open_end + 1..];
+            let Some(end) = after_open.find("</achievement>") else {
+                break;
+            };
+            let block = &after_open[..end];
+            cursor = &after_open[end + "</achievement>".len()..];
+
+            let api_name = xml_tag(block, "apiname").unwrap_or_default();
+            if api_name.is_empty() {
+                continue;
+            }
+            let name = xml_tag(block, "name")
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| api_name.clone());
+            let description = xml_tag(block, "description").unwrap_or_default();
+            let icon = xml_tag(block, "iconClosed").filter(|s| !s.is_empty());
+            let icon_gray = xml_tag(block, "iconOpen").filter(|s| !s.is_empty());
+            let unlock_ts = xml_tag(block, "unlockTimestamp")
+                .and_then(|t| t.trim().parse::<i64>().ok())
+                .unwrap_or(0);
+
+            schema.push(SchemaAch {
+                api_name: api_name.clone(),
+                name,
+                description,
+                icon,
+                icon_gray,
+            });
+            unlocks.push(PlayerAch {
+                api_name,
+                unlocked_at: closed.then_some(unlock_ts),
+            });
+        }
+
+        Ok(PublicGameStats {
+            playtime_minutes,
+            schema,
+            unlocks,
+        })
+    }
+
+    pub async fn global_percentages(&self, appid: u32) -> AppResult<HashMap<String, f64>> {
+        let url = format!(
+            "{}/ISteamUserStats/GetGlobalAchievementPercentagesForApp/v2/?gameid={appid}",
+            self.api_base
+        );
+        let (status, body) = self.get_raw(&url).await?;
+        if matches!(status.as_u16(), 400 | 403 | 404) {
+            return Ok(HashMap::new());
+        }
+        ensure_ok(status, &body)?;
+        let json = parse(&body)?;
+        let mut map = HashMap::new();
+        if let Some(items) = json["achievementpercentages"]["achievements"].as_array() {
+            for a in items {
+                let name = get_str(a, "name");
+                let percent = a.get("percent").and_then(percent_value);
+                if let (false, Some(p)) = (name.is_empty(), percent) {
+                    map.insert(name, p);
+                }
+            }
+        }
+        Ok(map)
+    }
+}
+
+fn xml_tag(xml: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = xml.find(&open)? + open.len();
+    let end = xml[start..].find(&close)?;
+    let raw = xml[start..start + end].trim();
+    let stripped = raw
+        .strip_prefix("<![CDATA[")
+        .and_then(|s| s.strip_suffix("]]>"))
+        .unwrap_or(raw);
+    Some(unescape_xml(stripped))
+}
+
+fn unescape_xml(s: &str) -> String {
+    s.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&#39;", "'")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -589,5 +851,81 @@ mod tests {
         let elapsed = start.elapsed();
 
         assert!(elapsed >= Duration::from_millis(500), "decorrido: {elapsed:?}");
+    }
+
+    #[tokio::test]
+    async fn public_client_parses_profile_stats_and_global_percentages_without_key() {
+        let server = MockServer::start_async().await;
+        server
+            .mock_async(|when, then| {
+                when.method(GET).path("/profiles/76561199078333878/");
+                then.status(200).body(
+                    r#"<?xml version="1.0" encoding="UTF-8"?>
+<profile>
+    <steamID64>76561199078333878</steamID64>
+    <steamID><![CDATA[iSoft]]></steamID>
+    <avatarFull><![CDATA[https://avatars.steamstatic.com/abc.jpg]]></avatarFull>
+</profile>"#,
+                );
+            })
+            .await;
+        server
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/profiles/76561199078333878/stats/526870/");
+                then.status(200).body(
+                    r#"<?xml version="1.0" encoding="UTF-8"?>
+<playerstats>
+    <privacyState>public</privacyState>
+    <stats><hoursPlayed>15.7</hoursPlayed></stats>
+    <achievements>
+        <achievement closed="1">
+            <iconClosed><![CDATA[https://cdn/c1.jpg]]></iconClosed>
+            <iconOpen><![CDATA[https://cdn/o1.jpg]]></iconOpen>
+            <name><![CDATA[A Concrete Example]]></name>
+            <apiname><![CDATA[build_foundations]]></apiname>
+            <description><![CDATA[Build 5000 Foundations &amp; more.]]></description>
+            <unlockTimestamp>1795119624</unlockTimestamp>
+        </achievement>
+        <achievement closed="0">
+            <iconClosed><![CDATA[https://cdn/c2.jpg]]></iconClosed>
+            <iconOpen><![CDATA[https://cdn/o2.jpg]]></iconOpen>
+            <name><![CDATA[Locked Ach]]></name>
+            <apiname><![CDATA[locked_one]]></apiname>
+            <description><![CDATA[Still locked]]></description>
+        </achievement>
+    </achievements>
+</playerstats>"#,
+                );
+            })
+            .await;
+        server
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/ISteamUserStats/GetGlobalAchievementPercentagesForApp/v2/");
+                then.status(200).body(
+                    r#"{"achievementpercentages":{"achievements":[{"name":"build_foundations","percent":18.4}]}}"#,
+                );
+            })
+            .await;
+
+        let pub_api = SteamPublic::new(&server.base_url(), &server.base_url());
+        let summary = pub_api.profile_summary("76561199078333878").await.unwrap();
+        assert_eq!(summary.name, "iSoft");
+        assert_eq!(summary.avatar_url, "https://avatars.steamstatic.com/abc.jpg");
+
+        let stats = pub_api
+            .game_stats("76561199078333878", 526870)
+            .await
+            .unwrap();
+        assert_eq!(stats.playtime_minutes, Some(942));
+        assert_eq!(stats.schema.len(), 2);
+        assert_eq!(stats.schema[0].api_name, "build_foundations");
+        assert_eq!(stats.schema[0].description, "Build 5000 Foundations & more.");
+        assert_eq!(stats.unlocks[0].unlocked_at, Some(1795119624));
+        assert_eq!(stats.unlocks[1].unlocked_at, None);
+
+        let pct = pub_api.global_percentages(526870).await.unwrap();
+        assert_eq!(pct.get("build_foundations"), Some(&18.4));
     }
 }

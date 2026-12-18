@@ -13,6 +13,7 @@ import {
   FolderPlus,
   ImageSquare,
   Joystick,
+  LockSimple,
   SignOut,
   Trash,
   Trophy,
@@ -25,6 +26,7 @@ import {
 import {
   accountStatus,
   addFolder,
+  detectSteam,
   getSettings,
   listFolders,
   removeFolder,
@@ -35,9 +37,11 @@ import {
   testToast,
   type AccountStatus,
   type Folder,
+  type LocalSteamUser,
   type Settings as SettingsData,
   type SyncProgress,
 } from "../lib/api";
+import { background } from "../lib/media";
 import { Segmented } from "../components/Segmented";
 import { SourceIcon } from "../components/SourceIcon";
 import { Toggle } from "../components/Toggle";
@@ -131,6 +135,11 @@ export function Settings() {
     queryFn: listFolders,
   });
 
+  const { data: steamDetected } = useQuery({
+    queryKey: ["detect-steam"],
+    queryFn: detectSteam,
+  });
+
   useEffect(() => {
     if (!isTauri()) return;
     let active = true;
@@ -165,8 +174,14 @@ export function Settings() {
         setSteamKeySaved(true);
         setEditingSteamKey(false);
       }
-      const nextId = (steamIdDraft ?? settings?.steamId ?? "").trim();
-      await setSettings({ steamId: nextId || null });
+      if (!settings?.steamLocked) {
+        const nextId = (steamIdDraft ?? settings?.steamId ?? "").trim();
+        await setSettings(
+          nextId
+            ? { steamId: nextId, steamLocked: true }
+            : { steamId: null },
+        );
+      }
       await syncNow();
     },
     onSuccess: () => {
@@ -248,6 +263,7 @@ export function Settings() {
     notifyPosition: "bottom-right",
     autostart: true,
     steamId: null,
+    steamLocked: false,
   };
 
   const byKind = (kind: AccountStatus["kind"]) =>
@@ -257,8 +273,14 @@ export function Settings() {
 
   const hasSteamKey =
     steamKeySaved ||
-    (steamAcc !== undefined && steamAcc.state !== "missing_key");
+    (steamAcc !== undefined &&
+      (steamAcc.hasKey !== undefined
+        ? steamAcc.hasKey
+        : steamAcc.state !== "missing_key"));
   const showSteamKeyInput = !hasSteamKey || editingSteamKey;
+  const detectedUsers: LocalSteamUser[] = steamDetected?.users ?? [];
+  const lockedUser = detectedUsers.find((u) => u.steamId === s.steamId);
+  const currentSteamDraft = steamIdDraft ?? s.steamId ?? "";
 
   const hasGridKey = gridKeySaved || gridAcc?.state === "connected";
   const showGridKeyInput = !hasGridKey || editingGridKey;
@@ -478,8 +500,9 @@ export function Settings() {
               <div className="tx">
                 <b>Steam</b>
                 <span>
-                  Jogos instalados lidos do PC e biblioteca completa pela Steam
-                  Web API.
+                  Jogos instalados, tempo de jogo e conquistas sincronizados
+                  automaticamente; adicione uma chave da Web API apenas se
+                  quiser incluir jogos não instalados.
                 </span>
               </div>
               <div className={"st " + steamBadge.cls}>
@@ -489,6 +512,86 @@ export function Settings() {
               </div>
             </div>
 
+            {s.steamLocked && s.steamId ? (
+              <div className="steam-locked-box cfg-steam-box">
+                <div
+                  className="av steam-user-av"
+                  style={background(lockedUser?.avatar ?? null)}
+                >
+                  {!lockedUser?.avatar &&
+                    (lockedUser?.personaName[0] || "S")}
+                </div>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <b>{lockedUser?.personaName || s.steamId}</b>
+                  <span>
+                    {lockedUser?.accountName
+                      ? `@${lockedUser.accountName} · `
+                      : ""}
+                    {s.steamId} · Conta principal vinculada permanentemente
+                  </span>
+                </div>
+                <span className="steam-lock-pill">
+                  <LockSimple size={14} weight="fill" />
+                  Travada
+                </span>
+              </div>
+            ) : detectedUsers.length > 0 ? (
+              <div className="cfg-steam-box">
+                <div className="lbl" style={{ marginBottom: 8 }}>
+                  Selecione sua conta principal da Steam
+                </div>
+                <div
+                  className="steam-users"
+                  role="radiogroup"
+                  aria-label="Contas Steam detectadas"
+                >
+                  {detectedUsers.map((u) => {
+                    const on = currentSteamDraft === u.steamId;
+                    return (
+                      <button
+                        key={u.steamId}
+                        type="button"
+                        role="radio"
+                        aria-checked={on}
+                        className={"steam-user-opt" + (on ? " on" : "")}
+                        onClick={() => setSteamIdDraft(u.steamId)}
+                      >
+                        <div
+                          className="av steam-user-av"
+                          style={background(u.avatar)}
+                        >
+                          {!u.avatar &&
+                            (u.personaName[0] || u.accountName[0] || "S")}
+                        </div>
+                        <div className="steam-user-tx">
+                          <div className="steam-user-top">
+                            <b>{u.personaName || u.accountName}</b>
+                            {u.mostRecent && (
+                              <span className="steam-tag">Recente</span>
+                            )}
+                          </div>
+                          <span>
+                            {u.accountName ? `@${u.accountName} · ` : ""}
+                            {u.steamId}
+                          </span>
+                        </div>
+                        <div
+                          className={"platform-check" + (on ? " on" : "")}
+                        >
+                          {on && <CheckCircle size={20} weight="fill" />}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="steam-lock-warn">
+                  <LockSimple size={15} weight="bold" />
+                  Atenção: ao salvar e vincular sua conta principal da Steam,
+                  ela não poderá ser alterada depois.
+                </p>
+              </div>
+            ) : null}
+
             <form
               className="ra"
               onSubmit={(e) => {
@@ -496,23 +599,27 @@ export function Settings() {
                 saveSteamMut.mutate();
               }}
             >
-              <div className="field">
-                <label htmlFor="steam-id">Perfil Steam</label>
-                <input
-                  id="steam-id"
-                  placeholder="ID, link ou nome do perfil"
-                  value={steamIdDraft ?? s.steamId ?? ""}
-                  onChange={(e) => setSteamIdDraft(e.target.value)}
-                />
-              </div>
+              {!s.steamLocked && (
+                <div className="field">
+                  <label htmlFor="steam-id">Perfil Steam</label>
+                  <input
+                    id="steam-id"
+                    placeholder="ID, link ou nome do perfil"
+                    value={currentSteamDraft}
+                    onChange={(e) => setSteamIdDraft(e.target.value)}
+                  />
+                </div>
+              )}
               {showSteamKeyInput ? (
                 <div className="field">
-                  <label htmlFor="steam-key">Chave da Steam Web API</label>
+                  <label htmlFor="steam-key">
+                    Chave da Steam Web API (opcional)
+                  </label>
                   <input
                     id="steam-key"
                     type="password"
                     autoComplete="off"
-                    placeholder="Cole a chave aqui"
+                    placeholder="Opcional: jogos não instalados"
                     value={steamKey}
                     onChange={(e) => setSteamKey(e.target.value)}
                   />
@@ -537,7 +644,11 @@ export function Settings() {
                 className="btn acc sm"
                 disabled={saveSteamMut.isPending}
               >
-                {saveSteamMut.isPending ? "Salvando…" : "Salvar Steam"}
+                {saveSteamMut.isPending
+                  ? "Salvando…"
+                  : s.steamLocked
+                    ? "Salvar Steam"
+                    : "Vincular e salvar Steam"}
               </button>
             </form>
 

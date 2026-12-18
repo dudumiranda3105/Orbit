@@ -14,12 +14,20 @@ export interface GameCard {
   complete: boolean;
   lastPlayed: number | null;
 }
+export interface LocalSteamUser {
+  steamId: string;
+  personaName: string;
+  accountName: string;
+  mostRecent: boolean;
+  avatar: string | null;
+}
 export interface SteamDetection {
   found: boolean;
   steamDir: string | null;
   steamId: string | null;
   personaName: string | null;
   installedCount: number;
+  users?: LocalSteamUser[];
 }
 export interface AchievementView {
   id: number;
@@ -136,12 +144,14 @@ export interface Settings {
   notifyPosition: "top-right" | "bottom-right" | "bottom-left";
   autostart: boolean;
   steamId: string | null;
+  steamLocked?: boolean;
 }
 export interface AccountStatus {
   kind: "steam" | "epic" | "gog" | "steamgriddb";
   state: "connected" | "found" | "not_found" | "missing_key" | "error";
   detail: string;
   count: number | null;
+  hasKey?: boolean;
 }
 export interface Folder {
   id: number;

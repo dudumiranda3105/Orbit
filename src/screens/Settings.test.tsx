@@ -102,6 +102,15 @@ function setup(opts?: {
     if (cmd === "get_settings") return s;
     if (cmd === "account_status") return accounts;
     if (cmd === "list_folders") return folders;
+    if (cmd === "detect_steam")
+      return {
+        found: false,
+        steamDir: null,
+        steamId: null,
+        personaName: null,
+        installedCount: 0,
+        users: [],
+      };
     return undefined;
   });
 
@@ -183,13 +192,15 @@ it("exibe contas, esconde chave salva, mostra RetroAchievements em breve sem cam
   expect(screen.getByText("Em breve")).toBeTruthy();
 
   // Chave da Steam está salva e escondida até clicar em "Trocar chave"
-  expect(screen.queryByLabelText("Chave da Steam Web API")).toBeNull();
+  expect(screen.queryByLabelText(/Chave da Steam Web API/)).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Trocar chave" }));
-  const keyInput = screen.getByLabelText("Chave da Steam Web API");
+  const keyInput = screen.getByLabelText(/Chave da Steam Web API/);
   fireEvent.change(keyInput, { target: { value: "NOVA-CHAVE" } });
   const profileInput = screen.getByLabelText("Perfil Steam");
   fireEvent.change(profileInput, { target: { value: "isoft_br" } });
-  fireEvent.click(screen.getByRole("button", { name: "Salvar Steam" }));
+  fireEvent.click(
+    screen.getByRole("button", { name: "Vincular e salvar Steam" }),
+  );
 
   await waitFor(() =>
     expect(invoke).toHaveBeenCalledWith("set_secret", {
@@ -199,13 +210,13 @@ it("exibe contas, esconde chave salva, mostra RetroAchievements em breve sem cam
   );
   await waitFor(() =>
     expect(invoke).toHaveBeenCalledWith("set_settings", {
-      patch: { steamId: "isoft_br" },
+      patch: { steamId: "isoft_br", steamLocked: true },
     }),
   );
   await waitFor(() => expect(invoke).toHaveBeenCalledWith("sync_now"));
   // Depois de salvo, o campo da chave volta a ficar escondido
   await waitFor(() =>
-    expect(screen.queryByLabelText("Chave da Steam Web API")).toBeNull(),
+    expect(screen.queryByLabelText(/Chave da Steam Web API/)).toBeNull(),
   );
 
   // SteamGridDB salva chave
@@ -277,4 +288,16 @@ it("gerencia pastas, notificações, sobre e barra de sincronização", async ()
   expect(screen.getByRole("progressbar")).toBeTruthy();
   emitSync({ phase: "idle", done: 10, total: 10, error: null });
   expect(screen.queryByRole("progressbar")).toBeNull();
+});
+
+it("trava a conta principal da Steam quando steamLocked é verdadeiro", async () => {
+  setup({
+    settings: {
+      steamId: "76561199078333878",
+      steamLocked: true,
+    },
+  });
+  await screen.findByText("Travada");
+  expect(screen.queryByLabelText("Perfil Steam")).toBeNull();
+  expect(screen.getByText(/Conta principal vinculada permanentemente/)).toBeTruthy();
 });

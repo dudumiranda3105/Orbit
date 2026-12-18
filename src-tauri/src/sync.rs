@@ -1,8 +1,12 @@
 use crate::{
-    db::{achievements as ach, folders, games::NewSource, Db},
+    db::{achievements as ach, folders, games, games::NewSource, Db},
     emu,
     merge::attach,
-    sources::{epic, folders as scan, gog, steam_api::SteamApi, steam_local},
+    sources::{
+        epic, folders as scan, gog,
+        steam_api::{SteamApi, SteamPublic},
+        steam_local,
+    },
     AppError, AppResult,
 };
 use rusqlite::params;
@@ -160,8 +164,103 @@ pub async fn steam_library(d: &SyncDeps, progress: impl Fn(SyncProgress)) -> App
     let result = sync_owned(d, None, &progress).await;
     finish(progress, result)
 }
+pub async fn steam_public_sync(
+    d: &SyncDeps,
+    public: &SteamPublic,
+    progress: impl Fn(SyncProgress),
+) -> AppResult<()> {
+    progress(report("steam", 0, 0));
+    let result = sync_public(d, public, &progress).await;
+    finish(progress, result)
+}
 pub async fn steam_game(d: &SyncDeps, appid: u32) -> AppResult<()> {
     sync_owned(d, Some(appid), &|_| {}).await
+}
+async fn sync_public(
+    d: &SyncDeps,
+    public: &SteamPublic,
+    progress: &impl Fn(SyncProgress),
+) -> AppResult<()> {
+    let Some(user) = d.steam_id.as_deref() else {
+        return Err(AppError::Api("Conta Steam não selecionada".into()));
+    };
+    let local_pt = d
+        .paths
+        .steam_dir
+        .as_deref()
+        .map(|dir| steam_local::account_playtime(dir, user))
+        .unwrap_or_default();
+
+    let all_games = games::list(
+        &d.db,
+        &games::GameFilter {
+            include_hidden: true,
+            ..Default::default()
+        },
+    )?;
+    let queue: Vec<(i64, u32)> = all_games
+        .into_iter()
+        .filter_map(|g| {
+            let appid = g.steam_appid.and_then(|id| u32::try_from(id).ok())?;
+            if appid == 228980 {
+                return None;
+            }
+            Some((g.id, appid))
+        })
+        .collect();
+
+    for &(game, appid) in &queue {
+        if let Some(pt) = local_pt.get(&appid) {
+            if pt.playtime_minutes > 0 {
+                playtime(&d.db, game, pt.playtime_minutes)?;
+            }
+            if let Some(last) = pt.last_played {
+                crate::db::settings::set(&d.db, &format!("steamLastPlayed:{appid}"), &last)?;
+            }
+        }
+    }
+
+    progress(report("steam", 0, queue.len()));
+    for (i, &(game, appid)) in queue.iter().enumerate() {
+        let stats = public.game_stats(user, appid).await?;
+        let local_mins = local_pt
+            .get(&appid)
+            .map(|p| p.playtime_minutes)
+            .unwrap_or(0);
+        if let Some(remote_mins) = stats.playtime_minutes {
+            if remote_mins > local_mins {
+                playtime(&d.db, game, remote_mins)?;
+            }
+        }
+        if !stats.schema.is_empty() {
+            ach::upsert_schema(&d.db, game, &stats.schema)?;
+            let percentages = public.global_percentages(appid).await.unwrap_or_default();
+            if !percentages.is_empty() {
+                let mut conn = d.db.conn();
+                let tx = conn.transaction()?;
+                for (key, pct) in percentages {
+                    tx.execute(
+                        "UPDATE achievements SET global_pct=? WHERE game_id=? AND api_name=?",
+                        params![pct, game, key],
+                    )?;
+                }
+                tx.commit()?;
+            }
+            for a in stats.unlocks {
+                if let Some(at) = a.unlocked_at {
+                    let at = if at > 0 {
+                        at
+                    } else {
+                        d.db.conn()
+                            .query_row("SELECT unixepoch()", [], |row| row.get(0))?
+                    };
+                    import_unlock(&d.db, game, &a.api_name, at, "steam")?;
+                }
+            }
+        }
+        progress(report("steam", i + 1, queue.len()));
+    }
+    Ok(())
 }
 async fn sync_owned(
     d: &SyncDeps,
@@ -348,5 +447,63 @@ mod tests {
                 .len(),
             1
         );
+    }
+    #[tokio::test]
+    async fn steam_public_sync_imports_playtime_and_achievements_without_api_key() {
+        let server = httpmock::MockServer::start_async().await;
+        server
+            .mock_async(|when, then| {
+                when.path("/profiles/76561199078333878/stats/526870/");
+                then.status(200).body(
+                    r#"<?xml version="1.0" encoding="UTF-8"?>
+<playerstats>
+    <privacyState>public</privacyState>
+    <stats><hoursPlayed>10.5</hoursPlayed></stats>
+    <achievements>
+        <achievement closed="1">
+            <iconClosed><![CDATA[https://cdn/c.jpg]]></iconClosed>
+            <iconOpen><![CDATA[https://cdn/o.jpg]]></iconOpen>
+            <name><![CDATA[Fundação]]></name>
+            <apiname><![CDATA[build_foundations]]></apiname>
+            <description><![CDATA[Construa fundações]]></description>
+            <unlockTimestamp>1795119624</unlockTimestamp>
+        </achievement>
+    </achievements>
+</playerstats>"#,
+                );
+            })
+            .await;
+        server
+            .mock_async(|when, then| {
+                when.path("/ISteamUserStats/GetGlobalAchievementPercentagesForApp/v2/");
+                then.status(200).body(
+                    r#"{"achievementpercentages":{"achievements":[{"name":"build_foundations","percent":21.5}]}}"#,
+                );
+            })
+            .await;
+
+        let db = Arc::new(Db::open_in_memory().unwrap());
+        let (game, _) = attach(
+            &db,
+            NewSource::new("steam", "526870", "Satisfactory"),
+            "Satisfactory",
+            Some(526870),
+        )
+        .unwrap();
+        let d = SyncDeps {
+            db: db.clone(),
+            steam: None,
+            steam_id: Some("76561199078333878".into()),
+            paths: StorePaths::default(),
+        };
+        let public = SteamPublic::new(&server.base_url(), &server.base_url());
+        steam_public_sync(&d, &public, |_| {}).await.unwrap();
+
+        assert_eq!(crate::db::games::minutes(&db, game).unwrap(), 630);
+        let rows = ach::for_game(&db, game).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].unlocked_at, Some(1795119624));
+        assert_eq!(rows[0].global_pct, Some(21.5));
+        assert!(rows[0].notified);
     }
 }

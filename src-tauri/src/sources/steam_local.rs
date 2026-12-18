@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use keyvalues_parser::Value;
@@ -5,6 +6,8 @@ use winreg::enums::HKEY_CURRENT_USER;
 use winreg::RegKey;
 
 use crate::error::{AppError, AppResult};
+
+const STEAM_ID64_BASE: u64 = 76_561_197_960_265_728;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstalledSteamGame {
@@ -17,6 +20,16 @@ pub struct InstalledSteamGame {
 pub struct LocalSteamUser {
     pub steam_id: String,
     pub persona_name: String,
+    pub account_name: String,
+    pub most_recent: bool,
+    pub timestamp: u64,
+    pub avatar_path: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalSteamPlaytime {
+    pub playtime_minutes: u32,
+    pub last_played: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -131,28 +144,40 @@ fn read_manifest(path: &Path, steamapps: &Path) -> AppResult<InstalledSteamGame>
     })
 }
 
-/// Detecta o usuário local da Steam a partir de `<steam_dir>/config/loginusers.vdf`,
-/// preferindo a conta com `"MostRecent" == "1"` (ou a primeira disponível).
-pub fn detect_user(steam_dir: &Path) -> Option<LocalSteamUser> {
-    let text = std::fs::read_to_string(steam_dir.join("config").join("loginusers.vdf")).ok()?;
-    let vdf = keyvalues_parser::parse(&text).ok()?;
-    let root = vdf.value.get_obj()?;
-    let users = root
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("users"))
+fn obj_str(obj: &keyvalues_parser::Obj<'_>, target: &str) -> Option<String> {
+    obj.iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(target))
+        .and_then(|(_, vals)| vals.first())
+        .and_then(|v| v.get_str())
+        .map(str::to_string)
+}
+
+fn obj_child<'a>(
+    obj: &'a keyvalues_parser::Obj<'a>,
+    target: &str,
+) -> Option<&'a keyvalues_parser::Obj<'a>> {
+    obj.iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(target))
         .and_then(|(_, vals)| vals.first())
         .and_then(|v| v.get_obj())
-        .unwrap_or(root);
+}
 
-    let get_field = |obj: &keyvalues_parser::Obj<'_>, target: &str| -> Option<String> {
-        obj.iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(target))
-            .and_then(|(_, vals)| vals.first())
-            .and_then(|v| v.get_str())
-            .map(str::to_string)
+/// Lista todas as contas locais da Steam em `<steam_dir>/config/loginusers.vdf`,
+/// ordenadas pela conta mais recente/AutoLogin primeiro e depois pelo timestamp.
+pub fn list_users(steam_dir: &Path) -> Vec<LocalSteamUser> {
+    let Ok(text) = std::fs::read_to_string(steam_dir.join("config").join("loginusers.vdf")) else {
+        return Vec::new();
     };
+    let Ok(vdf) = keyvalues_parser::parse(&text) else {
+        return Vec::new();
+    };
+    let Some(root) = vdf.value.get_obj() else {
+        return Vec::new();
+    };
+    let users = obj_child(root, "users").unwrap_or(root);
+    let avatar_dir = steam_dir.join("config").join("avatarcache");
 
-    let mut fallback: Option<LocalSteamUser> = None;
+    let mut list = Vec::new();
     for (key, values) in users.iter() {
         if key.is_empty() || !key.chars().all(|c| c.is_ascii_digit()) {
             continue;
@@ -161,22 +186,100 @@ pub fn detect_user(steam_dir: &Path) -> Option<LocalSteamUser> {
             let Some(obj) = value.get_obj() else {
                 continue;
             };
-            let persona_name = get_field(obj, "PersonaName")
-                .or_else(|| get_field(obj, "AccountName"))
-                .unwrap_or_default();
-            let candidate = LocalSteamUser {
+            let account_name = obj_str(obj, "AccountName").unwrap_or_default();
+            let persona_name = obj_str(obj, "PersonaName")
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| account_name.clone());
+            let most_recent = obj_str(obj, "MostRecent").as_deref() == Some("1")
+                || obj_str(obj, "AutoLogin").as_deref() == Some("1");
+            let timestamp = obj_str(obj, "timestamp")
+                .and_then(|t| t.parse::<u64>().ok())
+                .unwrap_or(0);
+            let avatar_candidate = avatar_dir.join(format!("{key}.png"));
+            let avatar_path = avatar_candidate.is_file().then_some(avatar_candidate);
+            list.push(LocalSteamUser {
                 steam_id: key.to_string(),
                 persona_name,
+                account_name,
+                most_recent,
+                timestamp,
+                avatar_path,
+            });
+        }
+    }
+    list.sort_by(|a, b| {
+        b.most_recent
+            .cmp(&a.most_recent)
+            .then_with(|| b.timestamp.cmp(&a.timestamp))
+            .then_with(|| a.steam_id.cmp(&b.steam_id))
+    });
+    list
+}
+
+/// Detecta o usuário local principal/mais recente da Steam a partir de `loginusers.vdf`.
+pub fn detect_user(steam_dir: &Path) -> Option<LocalSteamUser> {
+    list_users(steam_dir).into_iter().next()
+}
+
+/// Lê o tempo de jogo (`Playtime`, em minutos) e `LastPlayed` salvos localmente para uma conta Steam
+/// em `<steam_dir>/userdata/<account_id_32>/config/localconfig.vdf`.
+pub fn account_playtime(steam_dir: &Path, steam_id: &str) -> HashMap<u32, LocalSteamPlaytime> {
+    let mut map = HashMap::new();
+    let Some(account32) = steam_id
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .and_then(|id64| id64.checked_sub(STEAM_ID64_BASE))
+    else {
+        return map;
+    };
+    let path = steam_dir
+        .join("userdata")
+        .join(account32.to_string())
+        .join("config")
+        .join("localconfig.vdf");
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return map;
+    };
+    let Ok(vdf) = keyvalues_parser::parse(&text) else {
+        return map;
+    };
+    let Some(root) = vdf.value.get_obj() else {
+        return map;
+    };
+    let Some(apps) = obj_child(root, "Software")
+        .and_then(|s| obj_child(s, "Valve"))
+        .and_then(|v| obj_child(v, "Steam"))
+        .and_then(|s| obj_child(s, "apps"))
+    else {
+        return map;
+    };
+    for (key, values) in apps.iter() {
+        let Ok(appid) = key.parse::<u32>() else {
+            continue;
+        };
+        for value in values {
+            let Some(obj) = value.get_obj() else {
+                continue;
             };
-            if get_field(obj, "MostRecent").as_deref() == Some("1") {
-                return Some(candidate);
-            }
-            if fallback.is_none() {
-                fallback = Some(candidate);
+            let playtime_minutes = obj_str(obj, "Playtime")
+                .and_then(|v| v.parse::<u32>().ok())
+                .unwrap_or(0);
+            let last_played = obj_str(obj, "LastPlayed")
+                .and_then(|v| v.parse::<i64>().ok())
+                .filter(|&t| t > 0);
+            if playtime_minutes > 0 || last_played.is_some() {
+                map.insert(
+                    appid,
+                    LocalSteamPlaytime {
+                        playtime_minutes,
+                        last_played,
+                    },
+                );
             }
         }
     }
-    fallback
+    map
 }
 
 /// Busca artes em cache local da Steam em `<steam_dir>/appcache/librarycache/<appid>/`
@@ -404,5 +507,114 @@ mod tests {
         assert_eq!(art.cover.as_deref(), Some(capsule.as_path()));
         assert_eq!(art.hero.as_deref(), Some(hero.as_path()));
         assert_eq!(art.logo.as_deref(), Some(logo.as_path()));
+    }
+
+    #[test]
+    fn list_users_returns_all_accounts_sorted_with_avatar() {
+        let tmp = tempfile::tempdir().unwrap();
+        let steam_dir = tmp.path().join("Steam");
+        fs::create_dir_all(steam_dir.join("config").join("avatarcache")).unwrap();
+        let av = steam_dir
+            .join("config")
+            .join("avatarcache")
+            .join("76561199078333878.png");
+        fs::write(&av, b"png").unwrap();
+        fs::write(
+            steam_dir.join("config").join("loginusers.vdf"),
+            r#"
+"users"
+{
+    "76561198246739894"
+    {
+        "AccountName"   "akenaton711"
+        "PersonaName"   "Akenaton71"
+        "AutoLogin"     "0"
+        "timestamp"     "1795571305"
+    }
+    "76561199078333878"
+    {
+        "AccountName"   "ysoftzx"
+        "PersonaName"   "iSoft"
+        "AutoLogin"     "1"
+        "timestamp"     "1797610391"
+    }
+    "76561199701613661"
+    {
+        "AccountName"   "dudinha_018"
+        "PersonaName"   "Dudinha"
+        "AutoLogin"     "0"
+        "timestamp"     "1794608464"
+    }
+}
+"#,
+        )
+        .unwrap();
+
+        let users = list_users(&steam_dir);
+        assert_eq!(users.len(), 3);
+        assert_eq!(users[0].steam_id, "76561199078333878");
+        assert_eq!(users[0].persona_name, "iSoft");
+        assert_eq!(users[0].account_name, "ysoftzx");
+        assert!(users[0].most_recent);
+        assert_eq!(users[0].avatar_path.as_deref(), Some(av.as_path()));
+        assert_eq!(users[1].steam_id, "76561198246739894");
+        assert_eq!(users[2].steam_id, "76561199701613661");
+    }
+
+    #[test]
+    fn account_playtime_reads_localconfig_vdf() {
+        let tmp = tempfile::tempdir().unwrap();
+        let steam_dir = tmp.path().join("Steam");
+        let cfg_dir = steam_dir
+            .join("userdata")
+            .join("1118068150")
+            .join("config");
+        fs::create_dir_all(&cfg_dir).unwrap();
+        fs::write(
+            cfg_dir.join("localconfig.vdf"),
+            r#"
+"UserLocalConfigStore"
+{
+    "Software"
+    {
+        "Valve"
+        {
+            "Steam"
+            {
+                "apps"
+                {
+                    "526870"
+                    {
+                        "LastPlayed"    "1795119624"
+                        "Playtime"      "942"
+                    }
+                    "418370"
+                    {
+                        "Playtime"      "660"
+                    }
+                }
+            }
+        }
+    }
+}
+"#,
+        )
+        .unwrap();
+
+        let pt = account_playtime(&steam_dir, "76561199078333878");
+        assert_eq!(
+            pt.get(&526870),
+            Some(&LocalSteamPlaytime {
+                playtime_minutes: 942,
+                last_played: Some(1795119624)
+            })
+        );
+        assert_eq!(
+            pt.get(&418370),
+            Some(&LocalSteamPlaytime {
+                playtime_minutes: 660,
+                last_played: None
+            })
+        );
     }
 }
