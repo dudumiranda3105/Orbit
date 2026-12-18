@@ -78,46 +78,77 @@ fn is_candidate(name: &OsStr) -> bool {
 }
 
 /// Nome sugerido: sem `[...]` e `(...)`, sem sufixos de versão (`v1.2.3`, `Build 123`, `Update 4`),
-/// com pontos e sublinhados trocados por espaço e espaços repetidos removidos.
-/// Mantém acentos e a capitalização original.
+/// com separadores (espaço, `_`, `-`, `.`) viram espaço e espaços repetidos saem.
+/// Mantém acentos e a capitalização original. Se nada sobrar, devolve o nome da pasta.
 pub fn suggest_name(dir: &Path) -> String {
     let raw = dir.file_name().and_then(OsStr::to_str).unwrap_or("");
-    let stripped = strip_brackets(raw);
-    let words: Vec<&str> = stripped.split_whitespace().collect();
+    let words = words_of(&strip_brackets(raw));
     let mut kept: Vec<&str> = Vec::new();
     let mut i = 0;
     while i < words.len() {
-        let word = words[i];
+        let word = words[i].as_str();
         let next_is_number = words
             .get(i + 1)
             .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
-        if is_version_word(word) {
-            i += 1;
-        } else if (word.eq_ignore_ascii_case("build") || word.eq_ignore_ascii_case("update")) && next_is_number {
+        if (word.eq_ignore_ascii_case("build") || word.eq_ignore_ascii_case("update")) && next_is_number {
             i += 2;
         } else {
             kept.push(word);
             i += 1;
         }
     }
-    let spaced: String = kept
-        .join(" ")
-        .chars()
-        .map(|c| if c == '.' || c == '_' { ' ' } else { c })
-        .collect();
-    spaced
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .trim_matches(|c: char| c == '-' || c.is_whitespace())
-        .to_string()
+    let name = kept.join(" ");
+    if name.is_empty() { raw.to_string() } else { name }
 }
 
-/// `v` seguido de número, com pontos opcionais: `v1`, `v1.2`, `v1.5.78`.
-fn is_version_word(word: &str) -> bool {
-    let rest = word.strip_prefix(['v', 'V']).unwrap_or("");
-    rest.chars().next().is_some_and(|c| c.is_ascii_digit())
-        && rest.chars().all(|c| c.is_ascii_digit() || c == '.')
+fn is_separator(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '_' | '-' | '.')
+}
+
+/// Quebra o texto em palavras nos separadores. Uma versão (`v` seguido de número, com
+/// pontos entre números: `v1`, `v1.2`, `v1.5.78`) que começa uma palavra é descartada inteira.
+fn words_of(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if is_separator(c) {
+            if !current.is_empty() {
+                words.push(std::mem::take(&mut current));
+            }
+            i += 1;
+        } else if current.is_empty()
+            && matches!(c, 'v' | 'V')
+            && chars.get(i + 1).is_some_and(|d| d.is_ascii_digit())
+        {
+            i = skip_version(&chars, i + 1);
+        } else {
+            current.push(c);
+            i += 1;
+        }
+    }
+    if !current.is_empty() {
+        words.push(current);
+    }
+    words
+}
+
+/// Avança pelos números de uma versão começando em `i` (`1.5.78`) e devolve a posição seguinte.
+fn skip_version(chars: &[char], mut i: usize) -> usize {
+    loop {
+        while i < chars.len() && chars[i].is_ascii_digit() {
+            i += 1;
+        }
+        let dot_then_digit = chars.get(i).is_some_and(|c| *c == '.')
+            && chars.get(i + 1).is_some_and(|d| d.is_ascii_digit());
+        if dot_then_digit {
+            i += 1;
+        } else {
+            return i;
+        }
+    }
 }
 
 /// Remove o conteúdo de `[...]` e `(...)`, inclusive os próprios delimitadores.
@@ -188,6 +219,36 @@ mod tests {
     fn suggest_name_drops_brackets_build_update_and_extra_spaces() {
         let name = suggest_name(Path::new("D:/Jogos/  Ação   Total 2 (GOG) [DODI] Build 123 Update 4 "));
         assert_eq!(name, "Ação Total 2");
+    }
+
+    #[test]
+    fn suggest_name_strips_version_in_dotted_name() {
+        assert_eq!(suggest_name(Path::new("D:/Jogos/Hollow.Knight.v1.5.78")), "Hollow Knight");
+    }
+
+    #[test]
+    fn suggest_name_strips_version_after_hyphen() {
+        assert_eq!(suggest_name(Path::new("D:/Jogos/Jogo-v1.2")), "Jogo");
+    }
+
+    #[test]
+    fn suggest_name_strips_version_after_underscore() {
+        assert_eq!(suggest_name(Path::new("D:/Jogos/Game_Name_v1.2")), "Game Name");
+    }
+
+    #[test]
+    fn suggest_name_strips_build_number_in_dotted_name() {
+        assert_eq!(suggest_name(Path::new("D:/Jogos/Game.Build.123")), "Game");
+    }
+
+    #[test]
+    fn suggest_name_keeps_real_numbers() {
+        assert_eq!(suggest_name(Path::new("D:/Jogos/Call of Duty 4")), "Call of Duty 4");
+    }
+
+    #[test]
+    fn suggest_name_falls_back_to_folder_name_when_empty() {
+        assert_eq!(suggest_name(Path::new("D:/Jogos/[GOG]")), "[GOG]");
     }
 
     #[test]
