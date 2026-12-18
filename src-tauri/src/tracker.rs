@@ -65,6 +65,7 @@ impl ProcessIndex {
             .copied()
     }
 }
+#[cfg(test)]
 pub fn match_process(exe_path: &Path, dirs: &[GameDir]) -> Option<(i64, i64)> {
     ProcessIndex::new(dirs).lookup(exe_path)
 }

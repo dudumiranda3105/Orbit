@@ -74,7 +74,7 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<EmuSave>) {
         }
         let ini = dir.join("achievements.ini");
         if ini.is_file() {
-            let emulator = if has_rune_ancestor(dir.strip_prefix(root).unwrap_or(dir)) { Emulator::Rune } else { Emulator::Codex };
+            let emulator = if is_rune_dir(root, dir) { Emulator::Rune } else { Emulator::Codex };
             out.push(EmuSave { emulator, appid, file: ini });
         }
     }
@@ -84,6 +84,14 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<EmuSave>) {
             walk(root, &sub, depth + 1, out);
         }
     }
+}
+
+fn is_rune_dir(root: &Path, dir: &Path) -> bool {
+    let root_is_rune = root
+        .file_name()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("RUNE"));
+    root_is_rune || has_rune_ancestor(dir.strip_prefix(root).unwrap_or(dir))
 }
 
 fn has_rune_ancestor(dir: &Path) -> bool {
@@ -176,9 +184,17 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/emu")
     }
 
+    fn real_fixtures() -> PathBuf {
+        fixtures().join("real")
+    }
+
     #[test]
     fn discover_finds_goldberg_and_codex_fixtures() {
-        let found = discover(&fixtures());
+        let real = real_fixtures();
+        let found: Vec<_> = discover(&fixtures())
+            .into_iter()
+            .filter(|s| !s.file.starts_with(&real))
+            .collect();
         assert_eq!(found.len(), 2, "{found:?}");
         assert!(found.iter().any(|s| s.emulator == Emulator::Goldberg && s.appid == 7940));
         assert!(found.iter().any(|s| s.emulator == Emulator::Codex && s.appid == 7940));
@@ -252,5 +268,49 @@ mod tests {
         };
         let r = read_unlocks(&save);
         assert!(matches!(r, Err(AppError::Parse(_))), "{r:?}");
+    }
+
+    #[test]
+    fn real_files_are_read_rune_empty_pc_save() {
+        let found = discover(&real_fixtures().join("RUNE"));
+        let save = found
+            .iter()
+            .find(|s| s.appid == 1451810)
+            .expect("RUNE/1451810 save discovered");
+        assert_eq!(save.emulator, Emulator::Rune);
+        let unlocks = read_unlocks(save).expect("empty RUNE save reads cleanly");
+        assert!(unlocks.is_empty(), "{unlocks:?}");
+    }
+
+    #[test]
+    fn real_files_are_read_rune_with_progress_fields() {
+        let found = discover(&real_fixtures());
+        let save = found
+            .iter()
+            .find(|s| s.emulator == Emulator::Rune && s.appid == 7940)
+            .expect("RUNE/7940 save discovered");
+        let unlocks = read_unlocks(save).expect("RUNE save with progress fields reads cleanly");
+        assert_eq!(
+            unlocks,
+            vec![EmuUnlock { api_name: "ACH_A".into(), unlocked_at: 1766000000 }]
+        );
+    }
+
+    #[test]
+    fn real_files_are_read_goldberg_with_extra_fields() {
+        let found = discover(&real_fixtures());
+        let save = found
+            .iter()
+            .find(|s| s.emulator == Emulator::Goldberg && s.appid == 7940)
+            .expect("goldberg/7940 save discovered");
+        let mut unlocks = read_unlocks(save).expect("Goldberg save with extra fields reads cleanly");
+        unlocks.sort_by(|a, b| a.api_name.cmp(&b.api_name));
+        assert_eq!(
+            unlocks,
+            vec![
+                EmuUnlock { api_name: "ACH_FIRST_WIN".into(), unlocked_at: 1766000000 },
+                EmuUnlock { api_name: "ACH_MARATHON".into(), unlocked_at: 1766003600 },
+            ]
+        );
     }
 }

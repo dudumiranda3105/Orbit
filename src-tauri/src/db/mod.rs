@@ -22,6 +22,7 @@ impl Db {
         Self::init(Connection::open(path)?)
     }
 
+    #[cfg(test)]
     pub fn open_in_memory() -> AppResult<Db> {
         Self::init(Connection::open_in_memory()?)
     }
@@ -39,6 +40,7 @@ impl Db {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    #[cfg(test)]
     pub fn user_version(&self) -> AppResult<i64> {
         Ok(self.conn().pragma_query_value(None, "user_version", |r| r.get(0))?)
     }
