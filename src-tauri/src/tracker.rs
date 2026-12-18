@@ -1,0 +1,378 @@
+use crate::{
+    db::{games, sessions, settings, Db},
+    secrets::{self, SecretKey},
+    sources::{steam_api::SteamApi, steam_local},
+    sync::{self, StorePaths, SyncDeps},
+    AppError, AppResult,
+};
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Component, Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+use tauri::Emitter;
+
+pub struct GameDir {
+    pub game_id: i64,
+    pub source_id: i64,
+    pub dir: PathBuf,
+    pub exe: Option<PathBuf>,
+}
+fn normalized(p: &Path) -> PathBuf {
+    let text = p.to_string_lossy().replace('/', "\\").to_lowercase();
+    let mut out = PathBuf::new();
+    for c in Path::new(text.strip_prefix(r"\\?\").unwrap_or(&text)).components() {
+        match c {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => (),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+#[derive(Default)]
+struct ProcessIndex {
+    executables: HashMap<PathBuf, (i64, i64)>,
+    directories: HashMap<PathBuf, (i64, i64)>,
+}
+impl ProcessIndex {
+    fn new(dirs: &[GameDir]) -> Self {
+        let mut index = Self::default();
+        for d in dirs {
+            let ids = (d.game_id, d.source_id);
+            if let Some(exe) = &d.exe {
+                index.executables.insert(normalized(exe), ids);
+            }
+            let dir = normalized(&d.dir);
+            if dir.is_absolute() && dir.parent().is_some() {
+                index.directories.insert(dir, ids);
+            }
+        }
+        index
+    }
+    fn lookup(&self, path: &Path) -> Option<(i64, i64)> {
+        let p = normalized(path);
+        self.executables
+            .get(&p)
+            .or_else(|| {
+                p.ancestors()
+                    .skip(1)
+                    .find_map(|dir| self.directories.get(dir))
+            })
+            .copied()
+    }
+}
+pub fn match_process(exe_path: &Path, dirs: &[GameDir]) -> Option<(i64, i64)> {
+    ProcessIndex::new(dirs).lookup(exe_path)
+}
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all_fields = "camelCase", untagged)]
+pub enum TrackerEvent {
+    Started {
+        game_id: i64,
+    },
+    Ended {
+        game_id: i64,
+        source_id: i64,
+        start: i64,
+        end: i64,
+    },
+}
+struct Active {
+    source: i64,
+    start: i64,
+    last: i64,
+    missing: bool,
+}
+pub struct SessionTracker {
+    dirs: Vec<GameDir>,
+    active: HashMap<i64, Active>,
+}
+impl SessionTracker {
+    pub fn new(dirs: Vec<GameDir>) -> Self {
+        Self {
+            dirs,
+            active: HashMap::new(),
+        }
+    }
+    pub fn tick(&mut self, now: i64, running: &[PathBuf]) -> Vec<TrackerEvent> {
+        let mut events = vec![];
+        let mut seen = HashSet::new();
+        let index = ProcessIndex::new(&self.dirs);
+        for (game_id, source) in running.iter().filter_map(|p| index.lookup(p)) {
+            seen.insert(game_id);
+            let a = self.active.entry(game_id).or_insert_with(|| {
+                events.push(TrackerEvent::Started { game_id });
+                Active {
+                    source,
+                    start: now,
+                    last: now,
+                    missing: false,
+                }
+            });
+            a.last = now;
+            a.missing = false;
+        }
+        self.active.retain(|&game_id, a| {
+            if seen.contains(&game_id) {
+                return true;
+            }
+            if !a.missing {
+                a.missing = true;
+                return true;
+            }
+            if a.last - a.start >= 60 {
+                events.push(TrackerEvent::Ended {
+                    game_id,
+                    source_id: a.source,
+                    start: a.start,
+                    end: a.last,
+                });
+            }
+            false
+        });
+        events
+    }
+}
+fn directories(db: &Db) -> AppResult<Vec<GameDir>> {
+    let conn = db.conn();
+    let mut stmt=conn.prepare("SELECT game_id,id,install_dir,exe_path FROM sources WHERE installed=1 AND (install_dir IS NOT NULL OR exe_path IS NOT NULL) ORDER BY id DESC")?;
+    let rows = stmt.query_map([], |r| {
+        Ok(GameDir {
+            game_id: r.get(0)?,
+            source_id: r.get(1)?,
+            dir: r.get::<_, Option<String>>(2)?.unwrap_or_default().into(),
+            exe: r.get::<_, Option<String>>(3)?.map(PathBuf::from),
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+async fn refresh(db: Arc<Db>, appid: u32) -> AppResult<()> {
+    let user = settings::get::<serde_json::Value>(&db, "settings")?
+        .and_then(|s| s["steamId"].as_str().map(String::from));
+    let Some(user) = user else { return Ok(()) };
+    let Some(key) = secrets::get(SecretKey::SteamApiKey)? else {
+        return Ok(());
+    };
+    let deps = SyncDeps {
+        db,
+        steam: Some(SteamApi::new("https://api.steampowered.com", key)),
+        steam_id: Some(user),
+        paths: StorePaths {
+            steam_dir: steam_local::find_steam_dir(),
+            ..Default::default()
+        },
+    };
+    sync::steam_game(&deps, appid).await
+}
+pub fn run_tracker(db: Arc<Db>, app: tauri::AppHandle) -> tauri::async_runtime::JoinHandle<()> {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    tauri::async_runtime::spawn(async move {
+        let mut sys = match System::new() {
+            Ok(sys) => sys,
+            Err(e) => {
+                eprintln!("Orbit: {e}");
+                return;
+            }
+        };
+        let mut tracker = SessionTracker::new(vec![]);
+        let mut timer = tokio::time::interval(Duration::from_secs(5));
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            timer.tick().await;
+            tracker.dirs = match directories(&db) {
+                Ok(d) => d,
+                Err(e) => {
+                    eprintln!("Orbit: {e}");
+                    continue;
+                }
+            };
+            sys.refresh_processes_specifics(
+                ProcessesToUpdate::All,
+                true,
+                ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet),
+            );
+            let paths: Vec<_> = sys
+                .processes()
+                .values()
+                .filter_map(|p| p.exe().map(PathBuf::from))
+                .collect();
+            for event in tracker.tick(chrono::Utc::now().timestamp(), &paths) {
+                let name = match event {
+                    TrackerEvent::Started { .. } => "game-started",
+                    TrackerEvent::Ended {
+                        game_id,
+                        source_id,
+                        start,
+                        end,
+                    } => {
+                        if let Err(e) = sessions::insert(&db, game_id, Some(source_id), start, end)
+                        {
+                            eprintln!("Orbit: {e}");
+                        }
+                        if let Ok(Some(id)) = steam_id(&db, game_id, Some(source_id)) {
+                            let db = db.clone();
+                            tauri::async_runtime::spawn(async move {
+                                if let Err(e) = refresh(db, id).await {
+                                    eprintln!("Orbit: {e}");
+                                }
+                            });
+                        }
+                        "game-ended"
+                    }
+                };
+                if let Err(e) = app.emit(name, event) {
+                    eprintln!("Orbit: {e}");
+                }
+            }
+        }
+    })
+}
+fn steam_id(db: &Db, game: i64, source: Option<i64>) -> AppResult<Option<u32>> {
+    Ok(games::sources_of(db, game)?
+        .iter()
+        .find(|s| s.kind == "steam" && source.is_none_or(|id| id == s.id))
+        .and_then(|s| s.store_id.parse().ok()))
+}
+fn open(uri: String) -> AppResult<()> {
+    tauri_plugin_opener::open_url(uri, None::<&str>)
+        .map_err(|e| AppError::Parse(format!("Não foi possível abrir o jogo: {e}")))
+}
+pub fn install(db: &Db, game_id: i64) -> AppResult<()> {
+    let id =
+        steam_id(db, game_id, None)?.ok_or_else(|| AppError::NotFound("Origem Steam".into()))?;
+    open(format!("steam://install/{id}"))
+}
+enum Target {
+    Uri(String),
+    Exe(PathBuf),
+}
+fn target(db: &Db, game_id: i64) -> AppResult<Target> {
+    let sources = games::sources_of(db, game_id)?;
+    for kind in ["steam", "epic", "gog", "folder", "manual"] {
+        for s in sources.iter().filter(|s| s.installed && s.kind == kind) {
+            match kind {
+                "steam" => {
+                    if let Ok(id) = s.store_id.parse::<u32>() {
+                        return Ok(Target::Uri(format!("steam://rungameid/{id}")));
+                    }
+                }
+                "epic" => {
+                    if let Some(uri) = s
+                        .launch_uri
+                        .as_ref()
+                        .filter(|u| u.starts_with("com.epicgames.launcher://apps/"))
+                    {
+                        return Ok(Target::Uri(uri.clone()));
+                    }
+                }
+                _ => {
+                    if let Some(p) = s.exe_path.as_deref().map(Path::new).filter(|p| {
+                        p.is_absolute()
+                            && p.is_file()
+                            && p.extension()
+                                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+                    }) {
+                        return Ok(Target::Exe(p.into()));
+                    }
+                }
+            }
+        }
+    }
+    Err(AppError::NotFound("Nenhuma instalação disponível".into()))
+}
+pub fn launch(db: &Db, game_id: i64) -> AppResult<()> {
+    match target(db, game_id)? {
+        Target::Uri(uri) => open(uri),
+        Target::Exe(path) => {
+            std::process::Command::new(&path)
+                .current_dir(path.parent().unwrap())
+                .spawn()?;
+            Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn dirs() -> Vec<GameDir> {
+        vec![GameDir {
+            game_id: 1,
+            source_id: 2,
+            dir: r"C:\Ação".into(),
+            exe: None,
+        }]
+    }
+    #[test]
+    fn matches_paths_with_accents_and_different_case() {
+        assert_eq!(
+            match_process(Path::new("c:/AÇÃO/bin/x.exe"), &dirs()),
+            Some((1, 2))
+        );
+        for p in ["C:/Ação2/a.exe", "C:/Ação/../other/a.exe"] {
+            assert_eq!(match_process(Path::new(p), &dirs()), None);
+        }
+    }
+    #[test]
+    fn launcher_then_game_is_one_session() {
+        let mut t = SessionTracker::new(dirs());
+        assert!(matches!(
+            t.tick(0, &["c:/ação/launcher.exe".into()])[..],
+            [TrackerEvent::Started { game_id: 1 }]
+        ));
+        assert!(t.tick(90, &["c:/ação/game.exe".into()]).is_empty());
+        assert!(t.tick(95, &[]).is_empty());
+        assert!(matches!(
+            t.tick(100, &[])[..],
+            [TrackerEvent::Ended {
+                game_id: 1,
+                source_id: 2,
+                start: 0,
+                end: 90
+            }]
+        ));
+    }
+    #[test]
+    fn short_session_is_dropped() {
+        let mut t = SessionTracker::new(dirs());
+        t.tick(0, &["c:/ação/game.exe".into()]);
+        t.tick(55, &["c:/ação/game.exe".into()]);
+        t.tick(60, &[]);
+        assert!(t.tick(65, &[]).is_empty());
+    }
+    #[test]
+    fn launch_prioritizes_installed_stores() {
+        let db = Db::open_in_memory().unwrap();
+        db.conn().execute_batch("INSERT INTO games(id,name,norm_name) VALUES(1,'A','a');
+INSERT INTO sources(game_id,kind,store_id,launch_uri) VALUES(1,'epic','foo','com.epicgames.launcher://apps/foo'),(1,'steam','42',NULL);").unwrap();
+        assert!(matches!(target(&db,1).unwrap(),Target::Uri(u) if u=="steam://rungameid/42"));
+        db.conn()
+            .execute("UPDATE sources SET installed=0 WHERE kind='steam'", [])
+            .unwrap();
+        assert!(
+            matches!(target(&db,1).unwrap(),Target::Uri(u) if u.starts_with("com.epicgames.launcher://"))
+        );
+    }
+    #[test]
+    fn one_missing_tick_does_not_end_a_session() {
+        let mut t = SessionTracker::new(dirs());
+        let p = ["C:/ação/g.exe".into()];
+        t.tick(0, &p);
+        t.tick(5, &[]);
+        assert!(t.tick(60, &p).is_empty());
+        t.tick(65, &[]);
+        assert!(matches!(
+            t.tick(70, &[])[..],
+            [TrackerEvent::Ended {
+                start: 0,
+                end: 60,
+                ..
+            }]
+        ));
+    }
+}

@@ -49,18 +49,18 @@ pub struct EmuUnlock {
 /// Procura saves de emulador até 4 níveis dentro de `root`.
 pub fn discover(root: &Path) -> Vec<EmuSave> {
     let mut out = Vec::new();
-    walk(root, 0, &mut out);
+    walk(root, root, 0, &mut out);
     out
 }
 
-fn walk(dir: &Path, depth: usize, out: &mut Vec<EmuSave>) {
+fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<EmuSave>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     let subdirs: Vec<PathBuf> = entries
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.is_dir())
+        .filter(|p| p.is_dir() && !p.is_symlink())
         .collect();
 
     if let Some(appid) = dir
@@ -74,14 +74,14 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<EmuSave>) {
         }
         let ini = dir.join("achievements.ini");
         if ini.is_file() {
-            let emulator = if has_rune_ancestor(dir) { Emulator::Rune } else { Emulator::Codex };
+            let emulator = if has_rune_ancestor(dir.strip_prefix(root).unwrap_or(dir)) { Emulator::Rune } else { Emulator::Codex };
             out.push(EmuSave { emulator, appid, file: ini });
         }
     }
 
     if depth < MAX_DEPTH {
         for sub in subdirs {
-            walk(&sub, depth + 1, out);
+            walk(root, &sub, depth + 1, out);
         }
     }
 }

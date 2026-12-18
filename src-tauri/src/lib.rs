@@ -19,3 +19,10 @@ pub fn run() {
 mod merge;
 #[allow(dead_code)]
 mod sync;
+
+#[allow(dead_code)]
+mod watcher;
+#[allow(dead_code)]
+mod tracker;
+#[allow(dead_code)]
+mod stats;
