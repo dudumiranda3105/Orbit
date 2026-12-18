@@ -119,6 +119,75 @@ it("valida senhas no cadastro e cadastra conta via Supabase", async () => {
   ).toBeTruthy();
 });
 
+it("exibe seleção da Steam após cadastro instantâneo e sincroniza", async () => {
+  saveSupabaseConfig({
+    url: "https://demo.supabase.co",
+    anonKey: "anon-key-test",
+  });
+  vi.mocked(fetch).mockResolvedValue(
+    new Response(
+      JSON.stringify({
+        access_token: "tok-new",
+        refresh_token: "ref-new",
+        expires_in: 3600,
+        user: {
+          id: "u3",
+          email: "novo2@orbit.gg",
+          user_metadata: { username: "iSoft" },
+        },
+      }),
+      { status: 200 },
+    ),
+  );
+  vi.mocked(invoke).mockImplementation(async (cmd) => {
+    if (cmd === "detect_steam") {
+      return {
+        found: true,
+        steamDir: "C:\\Program Files (x86)\\Steam",
+        steamId: "76561198000000001",
+        personaName: "iSoft",
+        installedCount: 7,
+      };
+    }
+    return undefined;
+  });
+  const onDone = vi.fn();
+  render(
+    <MemoryRouter>
+      <Auth onDone={onDone} />
+    </MemoryRouter>,
+  );
+
+  fireEvent.click(screen.getByRole("tab", { name: "Criar conta" }));
+  fireEvent.change(screen.getByLabelText("Nome de usuário"), {
+    target: { value: "iSoft" },
+  });
+  fireEvent.change(screen.getByLabelText("E-mail"), {
+    target: { value: "novo2@orbit.gg" },
+  });
+  fireEvent.change(screen.getByLabelText("Senha"), {
+    target: { value: "123456" },
+  });
+  fireEvent.change(screen.getByLabelText("Confirmar senha"), {
+    target: { value: "123456" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Criar conta" }));
+
+  await screen.findByText("Conectar plataformas");
+  await screen.findByText(/Conta detectada: iSoft/);
+  fireEvent.click(
+    screen.getByRole("button", { name: /Conectar Steam e sincronizar/ }),
+  );
+
+  await waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith("set_settings", {
+      patch: { steamId: "76561198000000001" },
+    }),
+  );
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("sync_now"));
+  await waitFor(() => expect(onDone).toHaveBeenCalled());
+});
+
 it("permite continuar sem conta no modo local", () => {
   const onDone = vi.fn();
   render(

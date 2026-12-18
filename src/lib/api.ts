@@ -3,6 +3,7 @@ export type SourceKind = "steam" | "epic" | "gog" | "emu" | "folder" | "manual";
 export interface GameCard {
   id: number;
   name: string;
+  steamAppid?: number | null;
   cover: string | null;
   sources: SourceKind[];
   installed: boolean;
@@ -12,6 +13,13 @@ export interface GameCard {
   total: number;
   complete: boolean;
   lastPlayed: number | null;
+}
+export interface SteamDetection {
+  found: boolean;
+  steamDir: string | null;
+  steamId: string | null;
+  personaName: string | null;
+  installedCount: number;
 }
 export interface AchievementView {
   id: number;
@@ -246,3 +254,4 @@ export const pickImage = (
 ) => invoke<string | null>("pick_image", { target, gameId });
 export const testToast = () => invoke<void>("test_toast");
 export const syncNow = () => invoke<void>("sync_now");
+export const detectSteam = () => invoke<SteamDetection>("detect_steam");

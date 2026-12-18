@@ -7,6 +7,10 @@ export function WindowControls({ floating = false }: { floating?: boolean }) {
   const [maximized, setMaximized] = useState(false);
 
   useEffect(() => {
+    document.body.classList.toggle("win-max", maximized);
+  }, [maximized]);
+
+  useEffect(() => {
     if (!isTauri()) return;
     const win = getCurrentWindow();
     void win.isMaximized().then(setMaximized).catch(() => {});
@@ -46,7 +50,7 @@ export function WindowControls({ floating = false }: { floating?: boolean }) {
         aria-label="Minimizar janela"
         onClick={() => void minimize()}
       >
-        <Minus size={14} weight="bold" />
+        <Minus size={16} weight="bold" />
       </button>
       <button
         type="button"
@@ -54,7 +58,7 @@ export function WindowControls({ floating = false }: { floating?: boolean }) {
         aria-label={maximized ? "Restaurar janela" : "Maximizar janela"}
         onClick={() => void toggleMaximize()}
       >
-        {maximized ? <CornersIn size={13} /> : <Square size={12} />}
+        {maximized ? <CornersIn size={15} /> : <Square size={14} />}
       </button>
       <button
         type="button"
@@ -62,7 +66,7 @@ export function WindowControls({ floating = false }: { floating?: boolean }) {
         aria-label="Fechar janela"
         onClick={() => void close()}
       >
-        <X size={14} weight="bold" />
+        <X size={16} weight="bold" />
       </button>
     </div>
   );

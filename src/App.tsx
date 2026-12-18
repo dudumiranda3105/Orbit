@@ -77,11 +77,17 @@ function Shell() {
   const { pathname } = useLocation();
   const client = useQueryClient();
   const [authMode, setAuthMode] = useState<AuthMode>(() => getAuthMode());
+  const [syncBar, setSyncBar] = useState<api.SyncProgress | null>(null);
   useEffect(() => {
     const sync = () => setAuthMode(getAuthMode());
+    const refresh = () => void client.invalidateQueries();
     window.addEventListener("orbit-auth", sync);
-    return () => window.removeEventListener("orbit-auth", sync);
-  }, []);
+    window.addEventListener("orbit-profile-updated", refresh);
+    return () => {
+      window.removeEventListener("orbit-auth", sync);
+      window.removeEventListener("orbit-profile-updated", refresh);
+    };
+  }, [client]);
   const onAuth = pathname === "/entrar" || authMode === "unauthenticated";
   useLayoutEffect(() => {
     document.body.classList.toggle(
@@ -91,7 +97,7 @@ function Shell() {
           pathname.startsWith("/jogo/") ||
           pathname === "/perfil"),
     );
-    window.scrollTo(0, 0);
+    document.querySelector(".app-window")?.scrollTo(0, 0);
   }, [pathname, onAuth]);
   useEffect(() => {
     if (!isTauri()) return;
@@ -105,18 +111,46 @@ function Shell() {
         void client.invalidateQueries();
       }),
     );
-    return () => events.forEach((p) => void p.then((off) => off()));
+    const syncListener = listen<api.SyncProgress>("sync-progress", (e) => {
+      setSyncBar(e.payload.phase === "idle" ? null : e.payload);
+      if (e.payload.phase === "idle") {
+        void client.invalidateQueries();
+      }
+    });
+    return () => {
+      events.forEach((p) => void p.then((off) => off()));
+      void syncListener.then((off) => off());
+    };
   }, [client]);
   if (onAuth) {
     return (
-      <div className="page-enter" key="auth">
-        <Auth />
+      <div className="app-window">
+        <div className="page-enter" key="auth">
+          <Auth />
+        </div>
       </div>
     );
   }
+  const syncPct =
+    syncBar && syncBar.total > 0
+      ? Math.min(100, Math.round((syncBar.done / syncBar.total) * 100))
+      : undefined;
   return (
-    <>
+    <div className="app-window">
       <TopBar />
+      {syncBar && syncBar.phase !== "idle" && (
+        <div className="global-sync" role="status">
+          <span>Sincronizando Steam…</span>
+          <div className="sync-track">
+            <b
+              className={syncPct === undefined ? "indeterminate" : ""}
+              style={
+                syncPct !== undefined ? { width: syncPct + "%" } : undefined
+              }
+            />
+          </div>
+        </div>
+      )}
       <div className="page-enter" key={pathname}>
         <Routes>
           <Route path="/" element={<Home />} />
@@ -129,7 +163,7 @@ function Shell() {
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </div>
-    </>
+    </div>
   );
 }
 export default function App() {

@@ -4,7 +4,7 @@ import type { SourceKind } from "../lib/api";
 
 export function SourceIcon({
   kind,
-  size = 14,
+  size = 18,
 }: {
   kind: SourceKind;
   size?: number;

@@ -30,8 +30,6 @@ it("filtra a biblioteca e restaura jogos", async () => {
   expect(document.querySelector(".uninstalled")).toBeTruthy();
   for (const [label, source] of [
     ["Steam", "steam"],
-    ["Epic", "epic"],
-    ["GOG", "gog"],
     ["Emulador", "emu"],
     ["Sem loja", "folder"],
     ["Todos", undefined],

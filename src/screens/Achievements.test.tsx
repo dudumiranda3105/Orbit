@@ -142,7 +142,6 @@ it("agrupa conquistas por dia, filtra por origem e exibe resumo lateral e mais r
 
   for (const [label, origin] of [
     ["Steam", "steam"],
-    ["GOG", "gog"],
     ["Emulador", "emu"],
     ["Todas", undefined],
   ] as const) {

@@ -4,19 +4,17 @@ import {
   getStats,
   unlockTimeline,
   type AchievementView,
-  type Origin,
 } from "../lib/api";
 import { capitalize, formatCount, relativeDay } from "../lib/format";
 import { AchievementRow } from "../components/AchievementRow";
 import { SourceIcon } from "../components/SourceIcon";
 import { Tabs } from "../components/Tabs";
 
-type OriginTab = "all" | Origin;
+type OriginTab = "all" | "steam" | "emu";
 
 const tabLabels: Record<OriginTab, string> = {
   all: "Todas",
   steam: "Steam",
-  gog: "GOG",
   emu: "Emulador",
 };
 
@@ -24,7 +22,7 @@ const originOptions = (Object.keys(tabLabels) as OriginTab[]).map((value) => ({
   value,
   label: (
     <>
-      {value !== "all" && <SourceIcon kind={value} />}
+      {value !== "all" && <SourceIcon kind={value} size={20} />}
       {tabLabels[value]}
     </>
   ),

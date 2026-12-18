@@ -1,5 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import {
   ArrowRight,
   CheckCircle,
@@ -7,11 +9,20 @@ import {
   EnvelopeSimple,
   Eye,
   EyeSlash,
+  Key,
   LockSimple,
   User,
 } from "@phosphor-icons/react";
 import logo from "../assets/logo.png";
-import { updateProfile } from "../lib/api";
+import {
+  detectSteam,
+  setSecret,
+  setSettings,
+  syncNow,
+  updateProfile,
+  type SteamDetection,
+  type SyncProgress,
+} from "../lib/api";
 import {
   fetchCloudProfile,
   getSupabaseConfig,
@@ -20,13 +31,23 @@ import {
   signInWithPassword,
   signUpWithPassword,
 } from "../lib/supabase";
+import { SourceIcon } from "../components/SourceIcon";
 import { WindowControls } from "../components/WindowControls";
 
 type Mode = "login" | "signup";
+type Step = "auth" | "connect" | "syncing";
+
+const PHASE_TEXT: Record<SyncProgress["phase"], string> = {
+  stores: "Procurando jogos instalados na Steam…",
+  folders: "Verificando pastas de jogos locais…",
+  steam: "Importando biblioteca e conquistas da Steam…",
+  idle: "Tudo pronto!",
+};
 
 export function Auth({ onDone }: { onDone?: () => void }) {
   const navigate = useNavigate();
   const existingCfg = getSupabaseConfig();
+  const [step, setStep] = useState<Step>("auth");
   const [mode, setMode] = useState<Mode>("login");
   const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
@@ -39,13 +60,50 @@ export function Auth({ onDone }: { onDone?: () => void }) {
   const [supaKey, setSupaKey] = useState(existingCfg?.anonKey ?? "");
   const [configured, setConfigured] = useState(Boolean(existingCfg));
 
+  const [steamInfo, setSteamInfo] = useState<SteamDetection | null>(null);
+  const [steamSelected, setSteamSelected] = useState(true);
+  const [showSteamKey, setShowSteamKey] = useState(false);
+  const [steamApiKey, setSteamApiKey] = useState("");
+  const [syncProg, setSyncProg] = useState<SyncProgress>({
+    phase: "stores",
+    done: 0,
+    total: 0,
+    error: null,
+  });
+
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
-  function finish() {
+  useEffect(() => {
+    if (step !== "connect") return;
+    let active = true;
+    void detectSteam()
+      .then((info) => {
+        if (active && info) setSteamInfo(info);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [step]);
+
+  useEffect(() => {
+    if (step !== "syncing" || !isTauri()) return;
+    let active = true;
+    const p = listen<SyncProgress>("sync-progress", (e) => {
+      if (active) setSyncProg(e.payload);
+    });
+    return () => {
+      active = false;
+      void p.then((off) => off()).catch(() => {});
+    };
+  }, [step]);
+
+  function finish(target = "/") {
+    window.dispatchEvent(new Event("orbit-profile-updated"));
     if (onDone) onDone();
-    else navigate("/", { replace: true });
+    else navigate(target, { replace: true });
   }
 
   function handleSaveConfig() {
@@ -95,7 +153,6 @@ export function Auth({ onDone }: { onDone?: () => void }) {
       return;
     }
 
-    // Se o usuário preencheu a config do Supabase mas não clicou em salvar, salva agora
     if (!getSupabaseConfig() && supaUrl.trim() && supaKey.trim()) {
       try {
         saveSupabaseConfig({ url: supaUrl, anonKey: supaKey });
@@ -117,9 +174,20 @@ export function Auth({ onDone }: { onDone?: () => void }) {
             ...(cloud?.bio ? { bio: cloud.bio } : {}),
           });
         } catch {
-          // local profile sync is best-effort
+          // best-effort
         }
-        finish();
+        window.dispatchEvent(new Event("orbit-profile-updated"));
+        if (isTauri()) {
+          setStep("syncing");
+          try {
+            await syncNow();
+          } catch {
+            // proceed even if remote API key isn't set
+          }
+          finish("/");
+        } else {
+          finish("/");
+        }
       } else {
         const res = await signUpWithPassword(email, password, username);
         if (res.session) {
@@ -131,7 +199,8 @@ export function Auth({ onDone }: { onDone?: () => void }) {
           } catch {
             // best-effort
           }
-          finish();
+          window.dispatchEvent(new Event("orbit-profile-updated"));
+          setStep("connect");
         } else if (res.needsConfirmation) {
           setNotice(
             "Conta criada! Confira seu e-mail para confirmar o cadastro e depois entre.",
@@ -148,10 +217,37 @@ export function Auth({ onDone }: { onDone?: () => void }) {
     }
   }
 
+  async function handleConnectSteam() {
+    if (!steamSelected) {
+      finish("/");
+      return;
+    }
+    setError("");
+    setStep("syncing");
+    setSyncProg({ phase: "stores", done: 0, total: 0, error: null });
+    try {
+      if (steamApiKey.trim()) {
+        await setSecret("steamApiKey", steamApiKey.trim());
+      }
+      if (steamInfo?.steamId) {
+        await setSettings({ steamId: steamInfo.steamId });
+      }
+      await syncNow();
+    } catch {
+      // local games are already synced even if Web API key is absent
+    }
+    finish("/biblioteca");
+  }
+
   function continueOffline() {
     setOfflineBypass(true);
-    finish();
+    finish("/");
   }
+
+  const syncPct =
+    syncProg.total > 0
+      ? Math.min(100, Math.round((syncProg.done / syncProg.total) * 100))
+      : undefined;
 
   return (
     <main className="auth-page">
@@ -163,199 +259,320 @@ export function Auth({ onDone }: { onDone?: () => void }) {
         <div className="auth-brand">
           <img className="auth-logo" src={logo} alt="Orbit" />
           <h1>Orbit</h1>
-          <p>Sua biblioteca e conquistas em um só lugar.</p>
+          <p>
+            {step === "connect"
+              ? "Escolha a plataforma que deseja conectar agora."
+              : step === "syncing"
+                ? "Preparando sua biblioteca e capas…"
+                : "Sua biblioteca e conquistas em um só lugar."}
+          </p>
         </div>
 
-        <div className="auth-card card">
-          <div className="seg auth-seg" role="tablist" aria-label="Acesso">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === "login"}
-              className={mode === "login" ? "on" : ""}
-              onClick={() => {
-                setMode("login");
-                setError("");
-                setNotice("");
-              }}
-            >
-              Entrar
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === "signup"}
-              className={mode === "signup" ? "on" : ""}
-              onClick={() => {
-                setMode("signup");
-                setError("");
-                setNotice("");
-              }}
-            >
-              Criar conta
-            </button>
-          </div>
+        {step === "auth" && (
+          <div className="auth-card card">
+            <div className="seg auth-seg" role="tablist" aria-label="Acesso">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === "login"}
+                className={mode === "login" ? "on" : ""}
+                onClick={() => {
+                  setMode("login");
+                  setError("");
+                  setNotice("");
+                }}
+              >
+                Entrar
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === "signup"}
+                className={mode === "signup" ? "on" : ""}
+                onClick={() => {
+                  setMode("signup");
+                  setError("");
+                  setNotice("");
+                }}
+              >
+                Criar conta
+              </button>
+            </div>
 
-          <form
-            key={mode}
-            className="auth-form"
-            onSubmit={handleSubmit}
-            noValidate
-          >
-            {mode === "signup" && (
+            <form
+              key={mode}
+              className="auth-form"
+              onSubmit={handleSubmit}
+              noValidate
+            >
+              {mode === "signup" && (
+                <div className="field">
+                  <label htmlFor="auth-user">Nome de usuário</label>
+                  <div className="auth-input">
+                    <User size={19} />
+                    <input
+                      id="auth-user"
+                      autoComplete="username"
+                      placeholder="Ex.: iSoft"
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                    />
+                  </div>
+                </div>
+              )}
+
               <div className="field">
-                <label htmlFor="auth-user">Nome de usuário</label>
+                <label htmlFor="auth-email">E-mail</label>
                 <div className="auth-input">
-                  <User size={17} />
+                  <EnvelopeSimple size={19} />
                   <input
-                    id="auth-user"
-                    autoComplete="username"
-                    placeholder="Ex.: iSoft"
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
+                    id="auth-email"
+                    type="email"
+                    autoComplete="email"
+                    placeholder="voce@exemplo.com"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
                   />
                 </div>
               </div>
-            )}
 
-            <div className="field">
-              <label htmlFor="auth-email">E-mail</label>
-              <div className="auth-input">
-                <EnvelopeSimple size={17} />
-                <input
-                  id="auth-email"
-                  type="email"
-                  autoComplete="email"
-                  placeholder="voce@exemplo.com"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                />
-              </div>
-            </div>
-
-            <div className="field">
-              <label htmlFor="auth-pass">Senha</label>
-              <div className="auth-input">
-                <LockSimple size={17} />
-                <input
-                  id="auth-pass"
-                  type={showPass ? "text" : "password"}
-                  autoComplete={
-                    mode === "login" ? "current-password" : "new-password"
-                  }
-                  placeholder={
-                    mode === "login" ? "Sua senha" : "Mínimo de 6 caracteres"
-                  }
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                />
-                <button
-                  type="button"
-                  className="auth-eye"
-                  aria-label={showPass ? "Ocultar senha" : "Mostrar senha"}
-                  onClick={() => setShowPass((v) => !v)}
-                >
-                  {showPass ? <EyeSlash size={17} /> : <Eye size={17} />}
-                </button>
-              </div>
-            </div>
-
-            {mode === "signup" && (
               <div className="field">
-                <label htmlFor="auth-confirm">Confirmar senha</label>
+                <label htmlFor="auth-pass">Senha</label>
                 <div className="auth-input">
-                  <LockSimple size={17} />
+                  <LockSimple size={19} />
                   <input
-                    id="auth-confirm"
+                    id="auth-pass"
                     type={showPass ? "text" : "password"}
-                    autoComplete="new-password"
-                    placeholder="Repita a senha"
-                    value={confirm}
-                    onChange={(e) => setConfirm(e.target.value)}
+                    autoComplete={
+                      mode === "login" ? "current-password" : "new-password"
+                    }
+                    placeholder={
+                      mode === "login" ? "Sua senha" : "Mínimo de 6 caracteres"
+                    }
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
                   />
+                  <button
+                    type="button"
+                    className="auth-eye"
+                    aria-label={showPass ? "Ocultar senha" : "Mostrar senha"}
+                    onClick={() => setShowPass((v) => !v)}
+                  >
+                    {showPass ? <EyeSlash size={19} /> : <Eye size={19} />}
+                  </button>
                 </div>
               </div>
-            )}
 
-            {error && <p role="alert">{error}</p>}
-            {notice && (
-              <p className="auth-notice" role="status">
-                <CheckCircle size={16} weight="fill" />
-                {notice}
-              </p>
-            )}
+              {mode === "signup" && (
+                <div className="field">
+                  <label htmlFor="auth-confirm">Confirmar senha</label>
+                  <div className="auth-input">
+                    <LockSimple size={19} />
+                    <input
+                      id="auth-confirm"
+                      type={showPass ? "text" : "password"}
+                      autoComplete="new-password"
+                      placeholder="Repita a senha"
+                      value={confirm}
+                      onChange={(e) => setConfirm(e.target.value)}
+                    />
+                  </div>
+                </div>
+              )}
 
-            <button
-              type="submit"
-              className="btn acc auth-submit"
-              disabled={busy}
-            >
-              {busy
-                ? mode === "login"
-                  ? "Entrando…"
-                  : "Criando conta…"
-                : mode === "login"
-                  ? "Entrar no Orbit"
-                  : "Criar conta"}
-              <ArrowRight size={17} weight="bold" />
-            </button>
-          </form>
+              {error && <p role="alert">{error}</p>}
+              {notice && (
+                <p className="auth-notice" role="status">
+                  <CheckCircle size={18} weight="fill" />
+                  {notice}
+                </p>
+              )}
 
-          <div className="auth-cloud">
+              <button
+                type="submit"
+                className="btn acc auth-submit"
+                disabled={busy}
+              >
+                {busy
+                  ? mode === "login"
+                    ? "Entrando…"
+                    : "Criando conta…"
+                  : mode === "login"
+                    ? "Entrar no Orbit"
+                    : "Criar conta"}
+                <ArrowRight size={18} weight="bold" />
+              </button>
+            </form>
+
+            <div className="auth-cloud">
+              <button
+                type="button"
+                className="auth-link"
+                onClick={() => setShowConfig((v) => !v)}
+              >
+                <Cloud size={17} />
+                {configured
+                  ? "Projeto Supabase conectado (alterar)"
+                  : "Configurar projeto Supabase"}
+              </button>
+
+              {showConfig && (
+                <div className="auth-supa-box">
+                  <div className="field">
+                    <label htmlFor="supa-url">URL do projeto Supabase</label>
+                    <input
+                      id="supa-url"
+                      placeholder="https://seu-projeto.supabase.co"
+                      value={supaUrl}
+                      onChange={(e) => setSupaUrl(e.target.value)}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="supa-key">Chave pública (publishable/anon)</label>
+                    <input
+                      id="supa-key"
+                      type="password"
+                      autoComplete="off"
+                      placeholder="sb_publishable_..."
+                      value={supaKey}
+                      onChange={(e) => setSupaKey(e.target.value)}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    className="btn soft sm"
+                    onClick={handleSaveConfig}
+                  >
+                    Salvar configuração Supabase
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="auth-footer">
+              <button
+                type="button"
+                className="auth-offline"
+                onClick={continueOffline}
+              >
+                Continuar sem conta (modo local)
+              </button>
+            </div>
+          </div>
+        )}
+
+        {step === "connect" && (
+          <div className="auth-card card connect-card">
+            <h2>Conectar plataformas</h2>
+            <p className="connect-sub">
+              Selecione o que deseja sincronizar com sua conta. Por enquanto
+              suportamos a Steam automaticamente.
+            </p>
+
             <button
               type="button"
-              className="auth-link"
-              onClick={() => setShowConfig((v) => !v)}
+              className={"platform-pick" + (steamSelected ? " on" : "")}
+              aria-pressed={steamSelected}
+              onClick={() => setSteamSelected((v) => !v)}
             >
-              <Cloud size={15} />
-              {configured
-                ? "Projeto Supabase conectado (alterar)"
-                : "Configurar projeto Supabase"}
+              <div className="platform-ic">
+                <SourceIcon kind="steam" size={28} />
+              </div>
+              <div className="platform-tx">
+                <b>Steam</b>
+                <span>
+                  {steamInfo?.found
+                    ? steamInfo.personaName
+                      ? `Conta detectada: ${steamInfo.personaName} · ${steamInfo.installedCount} jogos no PC`
+                      : `Steam detectada · ${steamInfo.installedCount} jogos no PC`
+                    : "Sincronize seus jogos instalados e conquistas da Steam."}
+                </span>
+              </div>
+              <div className={"platform-check" + (steamSelected ? " on" : "")}>
+                {steamSelected && <CheckCircle size={22} weight="fill" />}
+              </div>
             </button>
 
-            {showConfig && (
-              <div className="auth-supa-box">
-                <div className="field">
-                  <label htmlFor="supa-url">URL do projeto Supabase</label>
-                  <input
-                    id="supa-url"
-                    placeholder="https://seu-projeto.supabase.co"
-                    value={supaUrl}
-                    onChange={(e) => setSupaUrl(e.target.value)}
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="supa-key">Chave pública (anon key)</label>
-                  <input
-                    id="supa-key"
-                    type="password"
-                    autoComplete="off"
-                    placeholder="eyJhbGciOi..."
-                    value={supaKey}
-                    onChange={(e) => setSupaKey(e.target.value)}
-                  />
-                </div>
+            {steamSelected && (
+              <div className="connect-extra">
                 <button
                   type="button"
-                  className="btn soft sm"
-                  onClick={handleSaveConfig}
+                  className="auth-link"
+                  onClick={() => setShowSteamKey((v) => !v)}
                 >
-                  Salvar configuração Supabase
+                  <Key size={16} />
+                  {showSteamKey
+                    ? "Ocultar chave da Steam Web API"
+                    : "Opcional: adicionar chave da Steam Web API (biblioteca completa e conquistas)"}
                 </button>
+                {showSteamKey && (
+                  <div className="field" style={{ marginTop: 10 }}>
+                    <label htmlFor="onb-steam-key">Chave da Steam Web API</label>
+                    <input
+                      id="onb-steam-key"
+                      type="password"
+                      autoComplete="off"
+                      placeholder="Cole sua chave da Steam Web API"
+                      value={steamApiKey}
+                      onChange={(e) => setSteamApiKey(e.target.value)}
+                    />
+                  </div>
+                )}
               </div>
             )}
-          </div>
 
-          <div className="auth-footer">
             <button
               type="button"
-              className="auth-offline"
-              onClick={continueOffline}
+              className="btn acc auth-submit"
+              style={{ marginTop: 18 }}
+              onClick={() => void handleConnectSteam()}
             >
-              Continuar sem conta (modo local)
+              {steamSelected
+                ? "Conectar Steam e sincronizar"
+                : "Entrar no Orbit"}
+              <ArrowRight size={18} weight="bold" />
             </button>
+
+            <div className="auth-footer">
+              <button
+                type="button"
+                className="auth-offline"
+                onClick={() => finish("/")}
+              >
+                Pular por enquanto
+              </button>
+            </div>
           </div>
-        </div>
+        )}
+
+        {step === "syncing" && (
+          <div className="auth-card card sync-card" role="status">
+            <div className="sync-card-head">
+              <SourceIcon kind="steam" size={28} />
+              <div>
+                <h2>Sincronizando Steam</h2>
+                <p>{PHASE_TEXT[syncProg.phase] || "Lendo seus jogos…"}</p>
+              </div>
+            </div>
+            <div
+              className="sync-track"
+              role="progressbar"
+              aria-valuenow={syncPct}
+              aria-valuemin={0}
+              aria-valuemax={100}
+            >
+              <b
+                className={syncPct === undefined ? "indeterminate" : ""}
+                style={syncPct !== undefined ? { width: syncPct + "%" } : undefined}
+              />
+            </div>
+            {syncProg.total > 0 && (
+              <small className="sync-count">
+                {syncProg.done} de {syncProg.total}
+              </small>
+            )}
+          </div>
+        )}
       </section>
     </main>
   );

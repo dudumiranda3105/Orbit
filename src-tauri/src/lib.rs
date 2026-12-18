@@ -22,8 +22,8 @@ use tauri::{
 #[cfg(target_os = "windows")]
 fn style_main_window(app: &AppHandle) {
     use windows_sys::Win32::Graphics::Dwm::{
-        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR,
-        DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
     };
     let Some(w) = app.get_webview_window("main") else {
         return;
@@ -32,10 +32,9 @@ fn style_main_window(app: &AppHandle) {
         return;
     };
     let hwnd = hwnd.0 as _;
-    let corner: u32 = DWMWCP_ROUND as u32;
+    let corner: u32 = DWMWCP_DONOTROUND as u32;
     let dark: u32 = 1;
-    let caption: u32 = 0x00000000;
-    let border: u32 = 0x001a1a1a;
+    let border: u32 = DWMWA_COLOR_NONE;
     unsafe {
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -47,12 +46,6 @@ fn style_main_window(app: &AppHandle) {
             hwnd,
             DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
             (&dark as *const u32).cast(),
-            std::mem::size_of::<u32>() as u32,
-        );
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_CAPTION_COLOR as u32,
-            (&caption as *const u32).cast(),
             std::mem::size_of::<u32>() as u32,
         );
         let _ = DwmSetWindowAttribute(
@@ -160,7 +153,8 @@ pub fn run() {
             commands::search_covers,
             commands::pick_image,
             commands::test_toast,
-            commands::sync_now
+            commands::sync_now,
+            commands::detect_steam
         ])
         .setup(|app| {
             let dir = app.path().app_data_dir()?;

@@ -17,8 +17,6 @@ import { formatCount } from "../lib/format";
 const labels = {
   all: "Todos",
   steam: "Steam",
-  epic: "Epic",
-  gog: "GOG",
   emu: "Emulador",
   folder: "Sem loja",
 };
@@ -27,7 +25,7 @@ const options = (Object.keys(labels) as Tab[]).map((value) => ({
   value,
   label: (
     <>
-      {value !== "all" && <SourceIcon kind={value} />}
+      {value !== "all" && <SourceIcon kind={value} size={20} />}
       {labels[value]}
     </>
   ),

@@ -56,7 +56,7 @@ const tabItems: { id: ProfileTab; label: string }[] = [
 ];
 
 function SetupIcon({ icon }: { icon: string }) {
-  const props = { size: 17 };
+  const props = { size: 21 };
   switch (icon) {
     case "graphics-card":
       return <GraphicsCard {...props} />;
@@ -203,7 +203,7 @@ export function Profile() {
               <div className="plinks">
                 {p.accounts.map((kind) => (
                   <span key={kind} title={sourceLabel(kind)}>
-                    <SourceIcon kind={kind} size={17} />
+                    <SourceIcon kind={kind} size={22} />
                   </span>
                 ))}
               </div>

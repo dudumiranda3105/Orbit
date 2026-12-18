@@ -178,8 +178,8 @@ it("controla aparência, 6 cores na ordem certa, início e autostart", async () 
 it("exibe contas, esconde chave salva, mostra RetroAchievements em breve sem campos", async () => {
   setup();
   await screen.findByText("Conectado como iSoft, 31 jogos");
-  expect(screen.getByText("Encontrado, 8 jogos")).toBeTruthy();
-  expect(screen.getByText("Não encontrado neste PC")).toBeTruthy();
+  expect(screen.queryByText("Epic Games")).toBeNull();
+  expect(screen.queryByText("GOG Galaxy")).toBeNull();
   expect(screen.getByText("Em breve")).toBeTruthy();
 
   // Chave da Steam está salva e escondida até clicar em "Trocar chave"

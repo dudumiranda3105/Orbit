@@ -18,8 +18,8 @@
         "minWidth": 900,
         "minHeight": 620,
         "decorations": false,
-        "shadow": true,
-        "backgroundColor": "#000000",
+        "transparent": true,
+        "shadow": false,
         "visible": false
       },
       {
@@ -39,7 +39,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost data: https://cdn.cloudflare.steamstatic.com https://steamcdn-a.akamaihd.net https://cdn2.steamgriddb.com; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost ws://localhost:1421 https://*.supabase.co",
+      "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost data: https://cdn.cloudflare.steamstatic.com https://steamcdn-a.akamaihd.net https://shared.fastly.steamstatic.com https://shared.akamai.steamstatic.com https://cdn2.steamgriddb.com; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost ws://localhost:1421 https://*.supabase.co",
       "assetProtocol": {
         "scope": ["$APPDATA/images/**"],
         "enable": true

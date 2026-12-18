@@ -114,6 +114,7 @@ pub struct Filter {
 pub struct GameCard {
     id: i64,
     name: String,
+    steam_appid: Option<i64>,
     cover: Option<String>,
     sources: Vec<String>,
     installed: bool,
@@ -143,6 +144,7 @@ fn card(db: &Db, g: &games::GameRow) -> AppResult<GameCard> {
     Ok(GameCard {
         id: g.id,
         name: g.name.clone(),
+        steam_appid: g.steam_appid,
         cover: g
             .cover
             .clone()
@@ -842,42 +844,142 @@ pub fn test_toast(app: AppHandle, state: App) -> AppResult<()> {
         .unwrap_or_else(toast::example);
     toast::show(&app, &a, &prefs(&state.db)?)
 }
+#[tauri::command]
+pub fn detect_steam() -> Value {
+    let steam_dir = steam_local::find_steam_dir();
+    let user = steam_dir.as_deref().and_then(steam_local::detect_user);
+    let installed_count = steam_dir
+        .as_deref()
+        .and_then(|d| steam_local::installed_games(d).ok())
+        .map_or(0, |g| g.len());
+    json!({
+        "found": steam_dir.is_some(),
+        "steamDir": steam_dir.map(|d| d.display().to_string()),
+        "steamId": user.as_ref().map(|u| u.steam_id.clone()),
+        "personaName": user.map(|u| u.persona_name),
+        "installedCount": installed_count,
+    })
+}
+fn ensure_local_steam_id(db: &Db, steam_dir: Option<&Path>) -> AppResult<Option<String>> {
+    let mut s = prefs(db)?;
+    if s.steam_id.is_none() {
+        if let Some(user) = steam_dir.and_then(steam_local::detect_user) {
+            s.steam_id = Some(user.steam_id);
+            settings::set(db, "settings", &s)?;
+        }
+    }
+    Ok(s.steam_id)
+}
+fn cache_local_steam_art(db: &Db, steam_dir: &Path, images_dir: &Path) -> AppResult<()> {
+    let copy_slot =
+        |appid: u32, slot: &str, default_ext: &str, src: Option<&Path>| -> Option<String> {
+            let src = src?;
+            std::fs::create_dir_all(images_dir).ok()?;
+            let is_png = src
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or(default_ext)
+                .eq_ignore_ascii_case("png");
+            let ext = if is_png { "png" } else { "jpg" };
+            let dest = images_dir.join(format!("steam-{appid}-{slot}.{ext}"));
+            std::fs::copy(src, &dest).ok()?;
+            Some(dest.display().to_string())
+        };
+    for g in games::list(
+        db,
+        &games::GameFilter {
+            include_hidden: true,
+            ..Default::default()
+        },
+    )? {
+        let Some(appid) = g.steam_appid.and_then(|id| u32::try_from(id).ok()) else {
+            continue;
+        };
+        if g.cover.is_some() && g.hero.is_some() && g.logo.is_some() {
+            continue;
+        }
+        let art = steam_local::cached_art(steam_dir, appid);
+        let mut patch = games::GamePatch::default();
+        if g.cover.is_none() {
+            if let Some(path) = copy_slot(appid, "cover", "jpg", art.cover.as_deref()) {
+                patch.cover = Some(Some(path));
+            }
+        }
+        if g.hero.is_none() {
+            if let Some(path) = copy_slot(appid, "hero", "jpg", art.hero.as_deref()) {
+                patch.hero = Some(Some(path));
+            }
+        }
+        if g.logo.is_none() {
+            if let Some(path) = copy_slot(appid, "logo", "png", art.logo.as_deref()) {
+                patch.logo = Some(Some(path));
+            }
+        }
+        if patch.cover.is_some() || patch.hero.is_some() || patch.logo.is_some() {
+            games::update(db, g.id, &patch)?;
+        }
+    }
+    Ok(())
+}
 pub async fn synchronize(app: AppHandle, local: bool) -> AppResult<()> {
     let state = app.state::<Runtime>();
     let _guard = state.syncing.lock().await;
     let db = state.db.clone();
-    let mut deps = SyncDeps {
-        db: db.clone(),
-        steam: None,
-        steam_id: prefs(&db)?.steam_id,
-        paths: StorePaths {
-            steam_dir: steam_local::find_steam_dir(),
-            epic_manifests: epic::DEFAULT_MANIFESTS_DIR.into(),
-            gog_db: gog::DEFAULT_DB_PATH.into(),
-        },
-    };
     let progress = |p| {
         let _ = app.emit("sync-progress", p);
     };
-    if local {
-        sync::stores(&deps, progress)?;
-        let _ = app.emit("library-changed", ());
-    }
-    if let Some(id) = &deps.steam_id {
-        deps.steam = steam()?;
-        if let Some(api) = &deps.steam {
-            if let Err(e) = seed_profile(&db, api, id).await {
-                eprintln!("Orbit: {e}");
+    let result: AppResult<()> = async {
+        let steam_dir = steam_local::find_steam_dir();
+        let steam_id = ensure_local_steam_id(&db, steam_dir.as_deref())?;
+        let images_dir = app.path().app_data_dir().ok().map(|d| d.join("images"));
+        let mut deps = SyncDeps {
+            db: db.clone(),
+            steam: None,
+            steam_id,
+            paths: StorePaths {
+                steam_dir,
+                epic_manifests: epic::DEFAULT_MANIFESTS_DIR.into(),
+                gog_db: gog::DEFAULT_DB_PATH.into(),
+            },
+        };
+        if local {
+            sync::stores(&deps, progress)?;
+            if let (Some(sdir), Some(idir)) =
+                (deps.paths.steam_dir.as_deref(), images_dir.as_deref())
+            {
+                cache_local_steam_art(&db, sdir, idir)?;
             }
-            if let Err(e) = sync::steam_library(&deps, progress).await {
-                let _ = settings::set(&db, "steamSyncError", &Some(e.to_string()));
-                return Err(e);
-            }
-            let _ = settings::set::<Option<String>>(&db, "steamSyncError", &None);
             let _ = app.emit("library-changed", ());
         }
+        if let Some(id) = &deps.steam_id {
+            deps.steam = steam()?;
+            if let Some(api) = &deps.steam {
+                if let Err(e) = seed_profile(&db, api, id).await {
+                    eprintln!("Orbit: {e}");
+                }
+                if let Err(e) = sync::steam_library(&deps, progress).await {
+                    let _ = settings::set(&db, "steamSyncError", &Some(e.to_string()));
+                    return Err(e);
+                }
+                if let (Some(sdir), Some(idir)) =
+                    (deps.paths.steam_dir.as_deref(), images_dir.as_deref())
+                {
+                    let _ = cache_local_steam_art(&db, sdir, idir);
+                }
+                let _ = settings::set::<Option<String>>(&db, "steamSyncError", &None);
+                let _ = app.emit("library-changed", ());
+            }
+        }
+        Ok(())
     }
-    Ok(())
+    .await;
+    progress(sync::SyncProgress {
+        phase: "idle",
+        done: 0,
+        total: 0,
+        error: result.as_ref().err().map(ToString::to_string),
+    });
+    result
 }
 #[tauri::command]
 pub async fn sync_now(app: AppHandle) -> AppResult<()> {
@@ -1003,5 +1105,76 @@ mod tests {
         assert_eq!(list[0].minutes, 30);
         assert_eq!(list[0].game_name, "Satisfactory");
         assert_eq!(list[1].minutes, 60);
+    }
+    #[test]
+    fn auto_detects_local_steam_id_and_caches_local_steam_art() {
+        let db = Db::open_in_memory().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let steam_dir = tmp.path().join("Steam");
+        let images_dir = tmp.path().join("images");
+        std::fs::create_dir_all(steam_dir.join("config")).unwrap();
+        std::fs::write(
+            steam_dir.join("config").join("loginusers.vdf"),
+            r#""users" { "76561198123456789" { "PersonaName" "OrbitUser" "MostRecent" "1" } }"#,
+        )
+        .unwrap();
+
+        let detected = ensure_local_steam_id(&db, Some(&steam_dir)).unwrap();
+        assert_eq!(detected.as_deref(), Some("76561198123456789"));
+        assert_eq!(
+            prefs(&db).unwrap().steam_id.as_deref(),
+            Some("76561198123456789")
+        );
+
+        let hash_dir = steam_dir
+            .join("appcache")
+            .join("librarycache")
+            .join("5228920")
+            .join("abcdef123456");
+        std::fs::create_dir_all(&hash_dir).unwrap();
+        std::fs::write(hash_dir.join("library_capsule.jpg"), b"cover").unwrap();
+        std::fs::write(hash_dir.join("library_hero.jpg"), b"hero").unwrap();
+        std::fs::write(hash_dir.join("logo.png"), b"logo").unwrap();
+
+        let mut src = games::NewSource::new("steam", "5228920", "Novo Jogo");
+        src.steam_appid = Some(5228920);
+        games::upsert_source(&db, &src).unwrap();
+
+        cache_local_steam_art(&db, &steam_dir, &images_dir).unwrap();
+
+        let row = &games::list(&db, &games::GameFilter::default()).unwrap()[0];
+        assert_eq!(
+            row.cover.as_deref(),
+            Some(
+                images_dir
+                    .join("steam-5228920-cover.jpg")
+                    .display()
+                    .to_string()
+                    .as_str()
+            )
+        );
+        assert_eq!(
+            row.hero.as_deref(),
+            Some(
+                images_dir
+                    .join("steam-5228920-hero.jpg")
+                    .display()
+                    .to_string()
+                    .as_str()
+            )
+        );
+        assert_eq!(
+            row.logo.as_deref(),
+            Some(
+                images_dir
+                    .join("steam-5228920-logo.png")
+                    .display()
+                    .to_string()
+                    .as_str()
+            )
+        );
+
+        let serialized = json!(card(&db, row).unwrap());
+        assert_eq!(serialized["steamAppid"], 5228920);
     }
 }

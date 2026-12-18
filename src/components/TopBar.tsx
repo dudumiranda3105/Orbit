@@ -3,6 +3,7 @@ import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { MagnifyingGlass, GearSix } from "@phosphor-icons/react";
 import { home, listGames } from "../lib/api";
+import { getStoredSession } from "../lib/supabase";
 import { formatCount } from "../lib/format";
 import { background } from "../lib/media";
 import { WindowControls } from "./WindowControls";
@@ -11,11 +12,23 @@ const norm = (s: string) =>
   s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 export function TopBar() {
   const [term, set] = useState(""),
-    [idx, index] = useState(0);
+    [idx, index] = useState(0),
+    [cloudName, setCloudName] = useState(
+      () => getStoredSession()?.user.username || "",
+    );
   const ref = useRef<HTMLInputElement>(null),
     navigate = useNavigate(),
     { pathname } = useLocation();
   const { data } = useQuery({ queryKey: ["home"], queryFn: home });
+  useEffect(() => {
+    const sync = () => setCloudName(getStoredSession()?.user.username || "");
+    window.addEventListener("orbit-auth", sync);
+    return () => window.removeEventListener("orbit-auth", sync);
+  }, []);
+  const displayName =
+    data?.card.name && data.card.name !== "Jogador"
+      ? data.card.name
+      : cloudName || data?.card.name || "Jogador";
   const { data: games = [], error } = useQuery({
     queryKey: ["search"],
     queryFn: () =>
@@ -73,7 +86,7 @@ export function TopBar() {
           if (!e.currentTarget.contains(e.relatedTarget)) set("");
         }}
       >
-        <MagnifyingGlass size={18} />
+        <MagnifyingGlass size={20} />
         <input
           aria-label="Buscar jogo"
           placeholder="Buscar jogo"
@@ -119,17 +132,17 @@ export function TopBar() {
           </div>
         )}
       </div>
-      <Link className="gear" aria-label="Configurações" to="/configuracoes">
-        <GearSix />
-      </Link>
       <Link className="me" to="/perfil">
         <div className="av" style={background(data?.card.avatar)}>
-          {!data?.card.avatar && data?.card.name[0]}
+          {!data?.card.avatar && displayName[0]}
         </div>
         <div>
-          <b>{data?.card.name || "Jogador"}</b>
+          <b>{displayName}</b>
           <span>{formatCount(data?.card.achievements ?? 0)} conquistas</span>
         </div>
+      </Link>
+      <Link className="gear" aria-label="Configurações" to="/configuracoes">
+        <GearSix size={24} />
       </Link>
       <WindowControls />
     </header>

@@ -253,8 +253,6 @@ export function Settings() {
   const byKind = (kind: AccountStatus["kind"]) =>
     accounts.find((a) => a.kind === kind);
   const steamAcc = byKind("steam");
-  const epicAcc = byKind("epic");
-  const gogAcc = byKind("gog");
   const gridAcc = byKind("steamgriddb");
 
   const hasSteamKey =
@@ -269,8 +267,6 @@ export function Settings() {
   const achFolders = folders.filter((f) => f.kind === "achievements");
 
   const steamBadge = formatStoreStatus(steamAcc);
-  const epicBadge = formatStoreStatus(epicAcc);
-  const gogBadge = formatStoreStatus(gogAcc);
 
   const syncPct =
     syncState && syncState.total > 0
@@ -434,7 +430,7 @@ export function Settings() {
 
             <div className="opt">
               <div className="lead">
-                <Cloud size={20} />
+                <Cloud size={24} />
               </div>
               <div className="tx">
                 <b>Conta Orbit (Supabase)</b>
@@ -468,7 +464,7 @@ export function Settings() {
 
             <div className="opt">
               <div className="lead">
-                <SourceIcon kind="steam" size={20} />
+                <SourceIcon kind="steam" size={24} />
               </div>
               <div className="tx">
                 <b>Steam</b>
@@ -538,39 +534,7 @@ export function Settings() {
 
             <div className="opt">
               <div className="lead">
-                <SourceIcon kind="epic" size={20} />
-              </div>
-              <div className="tx">
-                <b>Epic Games</b>
-                <span>Jogos lidos do launcher da Epic instalado no PC.</span>
-              </div>
-              <div className={"st " + epicBadge.cls}>
-                {epicBadge.cls === "ok" && <CheckCircle weight="fill" />}
-                {epicBadge.cls === "err" && <WarningCircle weight="fill" />}
-                {epicBadge.text}
-              </div>
-            </div>
-
-            <div className="opt">
-              <div className="lead">
-                <SourceIcon kind="gog" size={20} />
-              </div>
-              <div className="tx">
-                <b>GOG Galaxy</b>
-                <span>
-                  Jogos e horas lidos do banco local do GOG Galaxy.
-                </span>
-              </div>
-              <div className={"st " + gogBadge.cls}>
-                {gogBadge.cls === "ok" && <CheckCircle weight="fill" />}
-                {gogBadge.cls === "err" && <WarningCircle weight="fill" />}
-                {gogBadge.text}
-              </div>
-            </div>
-
-            <div className="opt">
-              <div className="lead">
-                <ImageSquare size={20} />
+                <ImageSquare size={24} />
               </div>
               <div className="tx">
                 <b>SteamGridDB</b>
@@ -628,7 +592,7 @@ export function Settings() {
 
             <div className="opt">
               <div className="lead">
-                <Joystick size={20} />
+                <Joystick size={24} />
               </div>
               <div className="tx">
                 <b>RetroAchievements</b>
@@ -650,7 +614,7 @@ export function Settings() {
               gameFolders.map((f) => (
                 <div key={f.id} className="opt">
                   <div className="lead">
-                    <FolderIcon size={20} />
+                    <FolderIcon size={24} />
                   </div>
                   <div className="tx">
                     <b>{f.path}</b>
@@ -699,7 +663,7 @@ export function Settings() {
               achFolders.map((f) => (
                 <div key={f.id} className="opt">
                   <div className="lead">
-                    <Trophy size={20} />
+                    <Trophy size={24} />
                   </div>
                   <div className="tx">
                     <b>{f.path}</b>
