@@ -14,6 +14,8 @@ pub enum AppError {
     NotFound(String),
     #[error("erro nas credenciais: {0}")]
     Secret(String),
+    #[error("{0}")]
+    Api(String),
 }
 
 pub type AppResult<T> = Result<T, AppError>;
