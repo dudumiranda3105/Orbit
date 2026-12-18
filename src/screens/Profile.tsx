@@ -380,11 +380,16 @@ export function Profile() {
                       <Link
                         key={a.id}
                         to={"/jogo/" + a.gameId}
-                        className="ic"
+                        className={"ic" + (a.icon ? "" : " noicon")}
                         title={`${a.name} (${a.gameName})`}
                         style={background(a.icon)}
                       >
-                        {!a.icon && <Trophy />}
+                        {!a.icon && (
+                          <>
+                            <Trophy weight="fill" />
+                            <span>{a.name}</span>
+                          </>
+                        )}
                       </Link>
                     ))}
                   </div>

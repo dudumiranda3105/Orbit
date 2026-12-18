@@ -65,6 +65,12 @@ function sortAchievements(list: AchievementView[], sort: AchSort) {
   });
 }
 
+/** Encurta o caminho no meio, mantendo o disco e as duas últimas pastas. */
+function shortPath(p: string) {
+  const parts = p.split(/[\\/]/).filter(Boolean);
+  if (p.length <= 32 || parts.length < 4) return p;
+  return parts[0] + "\\…\\" + parts.slice(-2).join("\\");
+}
 export function GameDetail() {
   const id = Number(useParams().id);
   const client = useQueryClient();
@@ -422,7 +428,7 @@ export function GameDetail() {
             <div>
               <span>Pasta</span>
               <b className="fact-path" title={g.folder ?? undefined}>
-                {g.folder || "Não definida"}
+                {g.folder ? shortPath(g.folder) : "Não definida"}
               </b>
             </div>
             {g.finished && (

@@ -31,13 +31,20 @@ export function AchievementRow({
         {!compact && (
           <em>
             {!locked && a.origin && <SourceIcon kind={a.origin} />}
-            {showGame && <Link to={"/jogo/" + a.gameId}>{a.gameName}</Link>}
+            {showGame && (
+              <Link className="g" to={"/jogo/" + a.gameId} title={a.gameName}>
+                {a.gameName}
+              </Link>
+            )}
             {locked ? (
               <Lock className="lk" aria-label="Bloqueada" />
             ) : (
               showWhen &&
-              a.unlockedAt !== null &&
-              (showGame ? " · " : "") + relativeDay(a.unlockedAt)
+              a.unlockedAt !== null && (
+                <span className="w">
+                  {(showGame ? "· " : "") + relativeDay(a.unlockedAt)}
+                </span>
+              )
             )}
           </em>
         )}
