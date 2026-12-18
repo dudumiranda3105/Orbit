@@ -1,0 +1,10 @@
+{
+    "FormatVersion": 0,
+    "AppName": "fake-app-incomplete-02",
+    "DisplayName": "Jogo Incompleto (fixture)",
+    "InstallLocation": "D:\\Jogos\\Incompleto",
+    "LaunchExecutable": "Game.exe",
+    "CatalogNamespace": "fakens02",
+    "CatalogItemId": "fakeitem0002",
+    "bIsIncompleteInstall": true
+}

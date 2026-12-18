@@ -1,0 +1,11 @@
+{
+    "FormatVersion": 0,
+    "AppName": "fake-app-hades-01",
+    "DisplayName": "Hades (fixture)",
+    "InstallLocation": "D:\\Jogos\\Ação 2\\Hades",
+    "LaunchExecutable": "Binaries\\Win64\\Hades.exe",
+    "CatalogNamespace": "fakens01",
+    "CatalogItemId": "fakeitem0001",
+    "bIsIncompleteInstall": false,
+    "AppCategories": ["games"]
+}

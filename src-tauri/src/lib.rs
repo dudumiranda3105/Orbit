@@ -1,4 +1,6 @@
 mod error;
+#[allow(dead_code)] // usado pelo sync (Task 6+)
+mod sources;
 
 pub use error::{AppError, AppResult};
 
