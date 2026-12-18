@@ -371,6 +371,8 @@ export function refreshSession(): Promise<AuthSession | null> {
         if (epoch === startEpoch) storeSession(null);
         return null;
       }
+      // Terminou depois de sair ou entrar de novo: não conta para a sessão nova.
+      if (epoch !== startEpoch) return null;
       // Rede, 5xx, 429 ou corpo estranho: mantém a sessão e tenta de novo com espera maior.
       refreshFailures++;
       backoffUntil = Date.now() + refreshBackoffSeconds() * 1000;
@@ -385,15 +387,19 @@ export function refreshSession(): Promise<AuthSession | null> {
   return refreshing;
 }
 
+/** Renova respeitando a espera depois de falha transitória. */
+async function refreshGated(): Promise<AuthSession | null> {
+  if (Date.now() < backoffUntil) return null;
+  return refreshSession();
+}
+
 /** Renova antes de vencer (margem de 60 s). */
 export async function ensureFreshSession(): Promise<AuthSession | null> {
   const s = getStoredSession();
   if (!s) return null;
   if (s.expiresAt - 60 > nowSec()) return s;
-  if (Date.now() >= backoffUntil) {
-    const next = await refreshSession();
-    if (next) return next;
-  }
+  const next = await refreshGated();
+  if (next) return next;
   // refresh recusado limpa a sessão: relê em vez de devolver a antiga
   const now = getStoredSession();
   return now && now.expiresAt > nowSec() ? now : null;
@@ -407,7 +413,7 @@ async function authedRest(
   const cfg = getSupabaseConfig();
   if (!cfg) throw new Error("sem-config");
   let active = session ?? (await ensureFreshSession());
-  if (!active) throw new Error("sem-sessao");
+  if (!active) throw new Error(getStoredSession() ? "sem-servidor" : "sem-sessao");
   const run = (token: string) =>
     fetch(`${cfg.url}/rest/v1${path}`, {
       ...init,
@@ -420,8 +426,13 @@ async function authedRest(
     });
   let res = await run(active.accessToken);
   if (res.status === 401) {
-    const next = await refreshSession();
-    if (!next) throw new Error("sem-sessao");
+    // se outra chamada já renovou, usa a sessão nova em vez de rotacionar o token de novo
+    const stored = getStoredSession();
+    const next =
+      stored && stored.accessToken !== active.accessToken
+        ? stored
+        : await refreshGated();
+    if (!next) throw new Error(getStoredSession() ? "sem-servidor" : "sem-sessao");
     active = next;
     res = await run(active.accessToken);
   }
@@ -482,7 +493,13 @@ export async function saveCloudProfile(patch: {
       if (!Array.isArray(rows) || rows.length === 0) error = CLOUD_FAIL;
     }
   } catch (e) {
-    error = e instanceof Error && e.message === "sem-sessao" ? CLOUD_EXPIRED : CLOUD_FAIL;
+    const m = e instanceof Error ? e.message : "";
+    error =
+      m === "sem-sessao"
+        ? CLOUD_EXPIRED
+        : m === "sem-servidor"
+          ? SERVER_UNREACHABLE
+          : CLOUD_FAIL;
   }
   if (error) {
     window.dispatchEvent(new CustomEvent("orbit-cloud-error", { detail: error }));

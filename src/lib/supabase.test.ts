@@ -4,6 +4,7 @@ import {
   ensureFreshSession,
   getAuthMode,
   getStoredSession,
+  refreshBackoffSeconds,
   resetRefreshBackoff,
   saveCloudProfile,
   saveSupabaseConfig,
@@ -135,6 +136,8 @@ it("5xx na renovação mantém a sessão e avisa", async () => {
   const res = await saveCloudProfile({ bio: "oi" });
   window.removeEventListener("orbit-cloud-error", seen);
   expect(res.ok).toBe(false);
+  expect(res.error).toMatch(/servidor/);
+  expect(res.error).not.toMatch(/Entre de novo/);
   expect(getStoredSession()).not.toBeNull();
   expect(seen).toHaveBeenCalled();
 });
@@ -198,4 +201,61 @@ it("depois de uma falha transitória espera antes de tentar renovar de novo", as
   await ensureFreshSession();
   await ensureFreshSession();
   expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it("falha transitória que termina depois do signOut não arma espera nem avisa", async () => {
+  putSession({ expiresAt: now() - 10 });
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  const seen = vi.fn();
+  window.addEventListener("orbit-cloud-error", seen);
+  vi.mocked(fetch).mockImplementation(async (url) => {
+    if (String(url).includes("grant_type=refresh_token")) {
+      await gate;
+      return new Response("x", { status: 503 });
+    }
+    return new Response(null, { status: 204 });
+  });
+  const pending = ensureFreshSession();
+  await signOut();
+  release();
+  await pending;
+  window.removeEventListener("orbit-cloud-error", seen);
+  expect(seen).not.toHaveBeenCalled();
+  expect(refreshBackoffSeconds()).toBe(0);
+});
+
+it("401 depois de falha transitória respeita a espera e não chama o refresh", async () => {
+  putSession();
+  // primeira renovação (forçada pelo 401) falha com 503 e arma a espera
+  vi.mocked(fetch).mockImplementation(async (url) =>
+    String(url).includes("/rest/v1")
+      ? new Response("{}", { status: 401 })
+      : new Response("x", { status: 503 }),
+  );
+  await saveCloudProfile({ bio: "a" });
+  const calls = vi.mocked(fetch).mock.calls.length;
+  const res = await saveCloudProfile({ bio: "b" });
+  const refreshCalls = vi
+    .mocked(fetch)
+    .mock.calls.filter((c) => String(c[0]).includes("refresh_token")).length;
+  expect(refreshCalls).toBe(1);
+  expect(res.error).toMatch(/servidor/);
+  expect(vi.mocked(fetch).mock.calls.length).toBeGreaterThan(calls);
+});
+
+it("dois 401 simultâneos rotacionam o refresh token uma só vez", async () => {
+  putSession();
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    if (String(url).includes("refresh_token")) return json(refreshed);
+    const auth = (init?.headers as Record<string, string>).Authorization;
+    return auth === "Bearer new-token"
+      ? json([{ id: "u1" }])
+      : new Response("{}", { status: 401 });
+  });
+  await Promise.all([saveCloudProfile({ bio: "a" }), saveCloudProfile({ bio: "b" })]);
+  const refreshCalls = vi
+    .mocked(fetch)
+    .mock.calls.filter((c) => String(c[0]).includes("refresh_token")).length;
+  expect(refreshCalls).toBe(1);
 });
