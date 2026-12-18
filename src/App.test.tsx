@@ -57,10 +57,15 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   vi.clearAllMocks();
 });
 
 it("sem projeto Supabase configurado abre direto no app, sem tela de login", async () => {
+  localStorage.removeItem("orbit.supabase.config");
+  vi.stubEnv("VITE_SUPABASE_URL", "");
+  vi.stubEnv("VITE_SUPABASE_PUBLISHABLE_KEY", "");
+  vi.stubEnv("VITE_SUPABASE_ANON_KEY", "");
   render(<App />);
   expect(await screen.findByRole("navigation")).toBeTruthy();
   expect(screen.queryByText(/Entrar no Orbit/)).toBeNull();

@@ -44,7 +44,10 @@ beforeEach(() => {
   saveSupabaseConfig({ url: "https://demo.supabase.co", anonKey: "anon" });
   vi.stubGlobal("fetch", vi.fn());
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
 
 it("renova a sessão com o refresh token antes de salvar o perfil se o token venceu", async () => {
   putSession({ expiresAt: now() - 10 });
@@ -110,6 +113,10 @@ it("limpa a sessão quando o refresh token é recusado", async () => {
 
 it("sem projeto Supabase configurado o app abre direto no modo local", () => {
   localStorage.clear();
+  localStorage.removeItem("orbit.supabase.config");
+  vi.stubEnv("VITE_SUPABASE_URL", "");
+  vi.stubEnv("VITE_SUPABASE_PUBLISHABLE_KEY", "");
+  vi.stubEnv("VITE_SUPABASE_ANON_KEY", "");
   expect(getAuthMode()).toBe("offline");
 });
 
