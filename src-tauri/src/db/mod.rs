@@ -11,7 +11,11 @@ pub mod sessions;
 pub mod settings;
 
 /// Cada migração é um script SQL; `PRAGMA user_version` guarda quantas já rodaram.
-const MIGRATIONS: &[&str] = &[include_str!("schema.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("schema.sql"),
+    // exe_user = 1: o usuário escolheu o executável; o sync não sobrescreve exe_path/install_dir.
+    "ALTER TABLE sources ADD COLUMN exe_user INTEGER NOT NULL DEFAULT 0;",
+];
 
 pub struct Db {
     conn: Mutex<Connection>,
@@ -67,10 +71,33 @@ mod tests {
         let path = dir.path().join("orbit.db");
         {
             let db = Db::open(&path).unwrap();
-            assert_eq!(db.user_version().unwrap(), 1);
+            assert_eq!(db.user_version().unwrap(), 2);
         }
         let db = Db::open(&path).unwrap();
-        assert_eq!(db.user_version().unwrap(), 1);
+        assert_eq!(db.user_version().unwrap(), 2);
+    }
+
+    #[test]
+    fn database_created_with_first_schema_is_upgraded() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("orbit.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(MIGRATIONS[0]).unwrap();
+            conn.pragma_update(None, "user_version", 1).unwrap();
+            conn.execute_batch(
+                "INSERT INTO games(id,name,norm_name) VALUES(1,'A','a');
+                 INSERT INTO sources(game_id,kind,store_id,exe_path) VALUES(1,'manual','x','C:\\a.exe');",
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.user_version().unwrap(), 2);
+        let flag: i64 = db
+            .conn()
+            .query_row("SELECT exe_user FROM sources", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(flag, 0);
     }
 
     #[test]

@@ -1,6 +1,4 @@
 //! Leitores de arquivos de conquistas de emuladores (Goldberg, CODEX, RUNE).
-//! Usados pelo sync (Task 8); até lá, só os testes os chamam.
-#![allow(dead_code)]
 
 use std::fs;
 use std::path::{Path, PathBuf};

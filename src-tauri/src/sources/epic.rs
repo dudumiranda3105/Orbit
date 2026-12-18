@@ -45,7 +45,8 @@ pub fn installed_games(manifests_dir: &Path) -> AppResult<Vec<EpicGame>> {
 
     let mut games = Vec::new();
     for entry in entries {
-        let path = entry?.path();
+        let Ok(entry) = entry else { continue };
+        let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) != Some("item") {
             continue;
         }

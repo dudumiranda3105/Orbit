@@ -144,7 +144,10 @@ pub(crate) fn upsert_in(tx: &rusqlite::Transaction<'_>, s: &NewSource) -> AppRes
     let id = match existing {
         Some(id) => {
             tx.execute(
-                "UPDATE sources SET install_dir = ?2, exe_path = ?3, installed = ?4, launch_uri = ?5 WHERE id = ?1",
+                "UPDATE sources SET
+                   install_dir = CASE WHEN exe_user = 1 THEN install_dir ELSE ?2 END,
+                   exe_path = CASE WHEN exe_user = 1 THEN exe_path ELSE ?3 END,
+                   installed = ?4, launch_uri = ?5 WHERE id = ?1",
                 params![id, s.install_dir, s.exe_path, s.installed, s.launch_uri],
             )?;
             id
@@ -281,6 +284,26 @@ mod tests {
         let b = upsert_source(&db, &NewSource::new("steam", "10", "Counter-Strike")).unwrap();
         assert_eq!(a, b);
         assert_eq!(list(&db, &GameFilter::default()).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn upsert_source_keeps_exe_chosen_by_user() {
+        let db = Db::open_in_memory().unwrap();
+        let mut s = NewSource::new("folder", "d", "G");
+        s.exe_path = Some("D:\\G\\auto.exe".into());
+        s.install_dir = Some("D:\\G".into());
+        let id = upsert_source(&db, &s).unwrap();
+        db.conn()
+            .execute(
+                "UPDATE sources SET exe_user=1, exe_path='D:\\G\\bin\\mine.exe', install_dir='D:\\G\\bin' WHERE id=?",
+                [id],
+            )
+            .unwrap();
+        upsert_source(&db, &s).unwrap();
+        let g = game_id(&db, "G");
+        let src = &sources_of(&db, g).unwrap()[0];
+        assert_eq!(src.exe_path.as_deref(), Some("D:\\G\\bin\\mine.exe"));
+        assert_eq!(src.install_dir.as_deref(), Some("D:\\G\\bin"));
     }
 
     #[test]

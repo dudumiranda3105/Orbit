@@ -51,7 +51,8 @@ pub fn activity(db: &Db, from: NaiveDate, to: NaiveDate) -> AppResult<Vec<Activi
     }
     let conn = db.conn();
     let mut sessions = conn
-        .prepare("SELECT started_at,ended_at FROM sessions WHERE started_at<?2 AND ended_at>?1")?;
+        .prepare("SELECT t.started_at,t.ended_at FROM sessions t LEFT JOIN sources s ON t.source_id=s.id
+WHERE t.started_at<?2 AND t.ended_at>?1 AND (s.kind IS NULL OR s.kind!='steam')")?;
     let mut rows = sessions.query(params![start, end])?;
     while let Some(row) = rows.next()? {
         let mut cursor = row.get::<_, i64>(0)?.max(start);
@@ -251,6 +252,25 @@ INSERT INTO achievements(id,game_id,api_name,name) VALUES(1,1,'x','X'),(2,1,'y',
             .execute("INSERT INTO unlocks VALUES(1,?,'emu',1)", [t])
             .unwrap();
         assert_eq!(activity(&db, d, d).unwrap()[0].level, 1);
+    }
+    #[test]
+    fn steam_session_is_not_counted_again_over_its_delta() {
+        let (db, d, t) = fixture();
+        db.conn()
+            .execute_batch("INSERT INTO sources(id,game_id,kind,store_id) VALUES(1,1,'steam','1'),(2,2,'folder','f');")
+            .unwrap();
+        // Jogo da Steam: sessão de 30 min e o delta de 30 min do mesmo dia.
+        crate::db::sessions::insert(&db, 1, Some(1), t + 3600, t + 3600 + 1800).unwrap();
+        db.conn()
+            .execute(
+                "INSERT INTO steam_deltas VALUES(1,?,30)",
+                [d.to_string()],
+            )
+            .unwrap();
+        // Jogo fora da Steam continua somando a sessão.
+        crate::db::sessions::insert(&db, 2, Some(2), t + 7200, t + 7200 + 600).unwrap();
+        assert_eq!(activity(&db, d, d).unwrap()[0].minutes, 40);
+        assert_eq!(year_minutes(&db, 2026).unwrap(), 40);
     }
     #[test]
     fn session_across_midnight_splits_minutes() {

@@ -1,5 +1,4 @@
 //! Capas, heróis e logos: URLs da CDN da Steam e da SteamGridDB.
-#![allow(dead_code)]
 
 use crate::error::{AppError, AppResult};
 use reqwest::Url;
@@ -36,7 +35,10 @@ impl SteamGridDb {
         Self {
             base_url: base_url.trim_end_matches('/').to_string(),
             key,
-            client: reqwest::Client::new(),
+            client: reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(20))
+                .build()
+                .expect("cliente HTTP do SteamGridDB"),
         }
     }
 
@@ -47,16 +49,6 @@ impl SteamGridDb {
         };
         let mut url = self.endpoint(&["grids", "game", &game_id.to_string()])?;
         url.query_pairs_mut().append_pair("dimensions", "600x900");
-        Ok(urls_of(&self.get(url).await?))
-    }
-
-    pub async fn hero(&self, game_id: u64) -> AppResult<Vec<String>> {
-        let url = self.endpoint(&["heroes", "game", &game_id.to_string()])?;
-        Ok(urls_of(&self.get(url).await?))
-    }
-
-    pub async fn logo(&self, game_id: u64) -> AppResult<Vec<String>> {
-        let url = self.endpoint(&["logos", "game", &game_id.to_string()])?;
         Ok(urls_of(&self.get(url).await?))
     }
 

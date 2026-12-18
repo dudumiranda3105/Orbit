@@ -1,5 +1,4 @@
 //! Chaves de API no Gerenciador de Credenciais do Windows (serviço `orbit`).
-#![allow(dead_code)]
 
 use crate::error::{AppError, AppResult};
 use keyring::{Entry, Error as KeyringError};

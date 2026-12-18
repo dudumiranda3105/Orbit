@@ -1,5 +1,4 @@
 //! Leitor do `achievements.json` do Goldberg Steam Emulator.
-#![allow(dead_code)]
 
 use std::path::Path;
 

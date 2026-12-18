@@ -321,7 +321,7 @@ fn update_game_inner(db: &Db, id: i64, patch: Value) -> AppResult<()> {
             .or_else(|| sources.iter().find(|s| s.kind != "emu"));
         if let Some(src) = target {
             db.conn().execute(
-                "UPDATE sources SET exe_path = ?1, install_dir = COALESCE(?2, install_dir), installed = 1 WHERE id = ?3",
+                "UPDATE sources SET exe_path = ?1, install_dir = COALESCE(?2, install_dir), installed = 1, exe_user = 1 WHERE id = ?3",
                 rusqlite::params![exe_path, dir, src.id],
             )?;
         } else {
@@ -330,7 +330,9 @@ fn update_game_inner(db: &Db, id: i64, patch: Value) -> AppResult<()> {
             src.game_id = Some(id);
             src.exe_path = Some(exe_path);
             src.install_dir = dir;
-            games::upsert_source(db, &src)?;
+            let sid = games::upsert_source(db, &src)?;
+            db.conn()
+                .execute("UPDATE sources SET exe_user = 1 WHERE id = ?1", [sid])?;
         }
     }
     Ok(())
@@ -1194,6 +1196,19 @@ mod tests {
         let src = &games::sources_of(&db, a).unwrap()[0];
         assert_eq!(src.exe_path.as_deref(), Some("D:\\Jogos\\A\\game.exe"));
         assert_eq!(src.install_dir.as_deref(), Some("D:\\Jogos\\A"));
+    }
+    #[test]
+    fn exe_chosen_by_user_survives_next_scan() {
+        let db = Db::open_in_memory().unwrap();
+        let mut scan = games::NewSource::new("folder", "d:\\jogos\\a", "Jogo A");
+        scan.exe_path = Some("D:\\Jogos\\A\\auto.exe".into());
+        scan.install_dir = Some("D:\\Jogos\\A".into());
+        games::upsert_source(&db, &scan).unwrap();
+        let a = games::list(&db, &games::GameFilter::default()).unwrap()[0].id;
+        update_game_inner(&db, a, json!({"exePath": "D:\\Jogos\\A\\bin\\real.exe"})).unwrap();
+        games::upsert_source(&db, &scan).unwrap();
+        let src = &games::sources_of(&db, a).unwrap()[0];
+        assert_eq!(src.exe_path.as_deref(), Some("D:\\Jogos\\A\\bin\\real.exe"));
     }
     #[test]
     fn recent_sessions_returns_newest_first_with_game_name() {
