@@ -1,0 +1,256 @@
+//! Leitores de arquivos de conquistas de emuladores (Goldberg, CODEX, RUNE).
+//! Usados pelo sync (Task 8); até lá, só os testes os chamam.
+#![allow(dead_code)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+use crate::db::achievements::SchemaAch;
+use crate::error::{AppError, AppResult};
+
+pub mod codex;
+pub mod goldberg;
+
+const MAX_DEPTH: usize = 4;
+const BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Emulator {
+    Goldberg,
+    Codex,
+    Rune,
+}
+
+impl Emulator {
+    pub fn label(self) -> &'static str {
+        match self {
+            Emulator::Goldberg => "Goldberg",
+            Emulator::Codex => "CODEX",
+            Emulator::Rune => "RUNE",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmuSave {
+    pub emulator: Emulator,
+    pub appid: u32,
+    pub file: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmuUnlock {
+    pub api_name: String,
+    pub unlocked_at: i64,
+}
+
+/// Procura saves de emulador até 4 níveis dentro de `root`.
+pub fn discover(root: &Path) -> Vec<EmuSave> {
+    let mut out = Vec::new();
+    walk(root, 0, &mut out);
+    out
+}
+
+fn walk(dir: &Path, depth: usize, out: &mut Vec<EmuSave>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let subdirs: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+
+    if let Some(appid) = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.parse::<u32>().ok())
+    {
+        let json = dir.join("achievements.json");
+        if json.is_file() {
+            out.push(EmuSave { emulator: Emulator::Goldberg, appid, file: json });
+        }
+        let ini = dir.join("achievements.ini");
+        if ini.is_file() {
+            let emulator = if has_rune_ancestor(dir) { Emulator::Rune } else { Emulator::Codex };
+            out.push(EmuSave { emulator, appid, file: ini });
+        }
+    }
+
+    if depth < MAX_DEPTH {
+        for sub in subdirs {
+            walk(&sub, depth + 1, out);
+        }
+    }
+}
+
+fn has_rune_ancestor(dir: &Path) -> bool {
+    dir.components()
+        .any(|c| c.as_os_str().to_str().is_some_and(|s| s.eq_ignore_ascii_case("RUNE")))
+}
+
+/// Lê as conquistas desbloqueadas de um save.
+pub fn read_unlocks(save: &EmuSave) -> AppResult<Vec<EmuUnlock>> {
+    match save.emulator {
+        Emulator::Goldberg => goldberg::read_file(&save.file),
+        Emulator::Codex | Emulator::Rune => codex::read_file(&save.file),
+    }
+}
+
+/// Lê `steam_settings/achievements.json` e o appid de um jogo.
+pub fn local_schema(game_dir: &Path) -> Option<(Option<u32>, Vec<SchemaAch>)> {
+    let settings = game_dir.join("steam_settings");
+    let list: Vec<Value> = serde_json::from_str(&read_text(&settings.join("achievements.json")).ok()?).ok()?;
+
+    let appid = [settings.join("steam_appid.txt"), game_dir.join("steam_appid.txt")]
+        .iter()
+        .find_map(|p| read_text(p).ok().and_then(|t| t.trim().parse::<u32>().ok()));
+
+    let mut out = Vec::new();
+    for item in &list {
+        let Some(api) = item.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        let name = item
+            .get("displayName")
+            .and_then(pick_lang)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| api.to_string());
+        let description = item.get("description").and_then(pick_lang).unwrap_or_default();
+        out.push(SchemaAch {
+            api_name: api.to_string(),
+            name,
+            description,
+            icon: existing_path(&settings, item.get("icon")),
+            icon_gray: existing_path(&settings, item.get("icongray")),
+        });
+    }
+    Some((appid, out))
+}
+
+/// Texto puro, ou objeto por idioma: prefere brasileiro, depois português, depois inglês.
+fn pick_lang(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Object(map) => ["brazilian", "portuguese", "english"]
+            .iter()
+            .find_map(|k| map.get(*k).and_then(Value::as_str))
+            .map(str::to_string),
+        _ => None,
+    }
+}
+
+fn existing_path(settings: &Path, rel: Option<&Value>) -> Option<String> {
+    let rel = rel?.as_str()?;
+    if rel.is_empty() {
+        return None;
+    }
+    let p = settings.join(rel);
+    p.is_file().then(|| p.to_string_lossy().into_owned())
+}
+
+/// Lê um arquivo de texto, tirando o BOM UTF-8 do início.
+fn read_text(path: &Path) -> AppResult<String> {
+    let raw = fs::read(path)?;
+    let body: &[u8] = raw.strip_prefix(BOM).unwrap_or(&raw);
+    std::str::from_utf8(body)
+        .map(str::to_string)
+        .map_err(|e| AppError::Parse(format!("{}: {e}", path.display())))
+}
+
+/// Procura saves dentro da pasta do jogo.
+pub fn find_near_game(game_dir: &Path) -> Vec<EmuSave> {
+    discover(game_dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::AppError;
+    use std::fs;
+    use std::path::Path;
+
+    fn fixtures() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/emu")
+    }
+
+    #[test]
+    fn discover_finds_goldberg_and_codex_fixtures() {
+        let found = discover(&fixtures());
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found.iter().any(|s| s.emulator == Emulator::Goldberg && s.appid == 7940));
+        assert!(found.iter().any(|s| s.emulator == Emulator::Codex && s.appid == 7940));
+    }
+
+    #[test]
+    fn rune_is_detected_by_ancestor_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rune = tmp.path().join("RUNE").join("Jogos Ação").join("1234");
+        fs::create_dir_all(&rune).unwrap();
+        fs::write(rune.join("achievements.ini"), "[ACH_A]\nAchieved=1\n").unwrap();
+
+        let codex = tmp.path().join("Outro").join("5678");
+        fs::create_dir_all(&codex).unwrap();
+        fs::write(codex.join("achievements.ini"), "[ACH_A]\nAchieved=1\n").unwrap();
+
+        let mut found = discover(tmp.path());
+        found.sort_by_key(|s| s.appid);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert_eq!(found[0].emulator, Emulator::Rune);
+        assert_eq!(found[0].appid, 1234);
+        assert_eq!(found[1].emulator, Emulator::Codex);
+        assert_eq!(found[1].appid, 5678);
+    }
+
+    #[test]
+    fn local_schema_prefers_brazilian_name() {
+        let (appid, schema) = local_schema(&fixtures().join("game")).expect("schema");
+        assert_eq!(appid, Some(7940));
+        assert_eq!(schema.len(), 2);
+        assert_eq!(schema[0].api_name, "ACH_WIN");
+        assert_eq!(schema[0].name, "Vencedor");
+        assert_eq!(schema[0].description, "Win the game");
+        assert_eq!(schema[1].name, "Loser");
+        assert_eq!(schema[1].description, "Lose the game");
+    }
+
+    #[test]
+    fn paths_with_accents_and_spaces_work() {
+        let tmp = tempfile::tempdir().unwrap();
+        let game = tmp.path().join("Jogos Ação 2").join("Call of Duty® 4");
+        let settings = game.join("steam_settings");
+        fs::create_dir_all(settings.join("icons")).unwrap();
+        fs::write(settings.join("icons").join("win.jpg"), b"x").unwrap();
+        fs::write(
+            settings.join("achievements.json"),
+            r#"[{"name":"ACH_WIN","displayName":"Vitória","icon":"icons/win.jpg"}]"#,
+        )
+        .unwrap();
+
+        let (appid, schema) = local_schema(&game).expect("schema");
+        assert_eq!(appid, None);
+        assert_eq!(schema[0].name, "Vitória");
+        let icon = schema[0].icon.clone().expect("icon");
+        assert!(Path::new(&icon).is_absolute());
+        assert!(Path::new(&icon).exists());
+        assert_eq!(schema[0].icon_gray, None);
+        assert_eq!(schema[0].description, "");
+    }
+
+    #[test]
+    fn half_written_file_is_an_error_not_a_panic() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("7940");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("achievements.json"), r#"{ "ACH_WIN": { "earned": tr"#).unwrap();
+        let save = EmuSave {
+            emulator: Emulator::Goldberg,
+            appid: 7940,
+            file: dir.join("achievements.json"),
+        };
+        let r = read_unlocks(&save);
+        assert!(matches!(r, Err(AppError::Parse(_))), "{r:?}");
+    }
+}
