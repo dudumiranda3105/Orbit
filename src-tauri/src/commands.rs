@@ -572,13 +572,29 @@ pub fn set_secret(key: String, value: String) -> AppResult<()> {
         secrets::set(key, value.trim())
     }
 }
+#[cfg(test)]
 fn steam_status(key: bool, user: Option<&str>, count: i64) -> Value {
+    steam_status_detail(key, user, count, None, None)
+}
+fn steam_status_detail(
+    key: bool,
+    user: Option<&str>,
+    count: i64,
+    profile_name: Option<&str>,
+    sync_error: Option<&str>,
+) -> Value {
     let (state, detail) = if !key {
-        ("missing_key", "Informe a chave da Steam")
+        ("missing_key", "Informe a chave da Steam".to_string())
     } else if user.is_none() {
-        ("not_found", "Informe o perfil da Steam")
+        ("not_found", "Informe o perfil da Steam".to_string())
+    } else if let Some(err) = sync_error.filter(|s| !s.trim().is_empty()) {
+        ("error", err.to_string())
     } else {
-        ("connected", "Steam conectada")
+        let label = match profile_name.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(name) => format!("Conectado como {name}, {count} jogos"),
+            None => format!("Steam conectada, {count} jogos"),
+        };
+        ("connected", label)
     };
     json!({"kind":"steam","state":state,"detail":detail,"count":count})
 }
@@ -590,10 +606,14 @@ pub fn account_status(state: App) -> AppResult<Vec<Value>> {
             .query_row("SELECT count(*) FROM sources WHERE kind='steam'", [], |r| {
                 r.get(0)
             })?;
-    let mut list = vec![steam_status(
+    let p = profile::get(db).ok();
+    let sync_error: Option<String> = settings::get(db, "steamSyncError")?;
+    let mut list = vec![steam_status_detail(
         steam()?.is_some(),
         prefs(db)?.steam_id.as_deref(),
         count,
+        p.as_ref().map(|v| v.name.as_str()),
+        sync_error.as_deref(),
     )];
     for (kind, path) in [
         ("epic", epic::DEFAULT_MANIFESTS_DIR),
@@ -849,7 +869,11 @@ pub async fn synchronize(app: AppHandle, local: bool) -> AppResult<()> {
             if let Err(e) = seed_profile(&db, api, id).await {
                 eprintln!("Orbit: {e}");
             }
-            sync::steam_library(&deps, progress).await?;
+            if let Err(e) = sync::steam_library(&deps, progress).await {
+                let _ = settings::set(&db, "steamSyncError", &Some(e.to_string()));
+                return Err(e);
+            }
+            let _ = settings::set::<Option<String>>(&db, "steamSyncError", &None);
             let _ = app.emit("library-changed", ());
         }
     }
@@ -898,6 +922,12 @@ mod tests {
     #[test]
     fn account_status_reports_missing_steam_key() {
         assert_eq!(steam_status(false, None, 0)["state"], "missing_key");
+        let ok = steam_status_detail(true, Some("1"), 31, Some("iSoft"), None);
+        assert_eq!(ok["state"], "connected");
+        assert_eq!(ok["detail"], "Conectado como iSoft, 31 jogos");
+        let err = steam_status_detail(true, Some("1"), 31, Some("iSoft"), Some("chave da Steam recusada"));
+        assert_eq!(err["state"], "error");
+        assert_eq!(err["detail"], "chave da Steam recusada");
     }
     #[test]
     fn storeless_filter_includes_manual_games_and_reports_hidden_state() {

@@ -1,0 +1,797 @@
+import { useEffect, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { open } from "@tauri-apps/plugin-dialog";
+import {
+  ArrowsClockwise,
+  Check,
+  CheckCircle,
+  Folder as FolderIcon,
+  FolderPlus,
+  ImageSquare,
+  Joystick,
+  Trash,
+  Trophy,
+  WarningCircle,
+} from "@phosphor-icons/react";
+import {
+  accountStatus,
+  addFolder,
+  getSettings,
+  listFolders,
+  removeFolder,
+  setFolderEnabled,
+  setSecret,
+  setSettings,
+  syncNow,
+  testToast,
+  type AccountStatus,
+  type Folder,
+  type Settings as SettingsData,
+  type SyncProgress,
+} from "../lib/api";
+import { Segmented } from "../components/Segmented";
+import { SourceIcon } from "../components/SourceIcon";
+import { Toggle } from "../components/Toggle";
+
+const ACCENTS = [
+  { name: "Roxo", color: "#8b5cf6" },
+  { name: "Azul", color: "#5b67ff" },
+  { name: "Verde", color: "#10b981" },
+  { name: "Rosa", color: "#ec4899" },
+  { name: "Laranja", color: "#f97316" },
+  { name: "Branco", color: "#f2f2f2" },
+] as const;
+
+const SECTIONS = [
+  { id: "aparencia", label: "Aparência" },
+  { id: "contas", label: "Contas e lojas" },
+  { id: "pastas", label: "Pastas" },
+  { id: "notificacoes", label: "Notificações" },
+  { id: "sobre", label: "Sobre" },
+] as const;
+
+const PHASE_LABELS: Record<SyncProgress["phase"], string> = {
+  steam: "Sincronizando biblioteca Steam…",
+  stores: "Lendo lojas instaladas…",
+  folders: "Verificando pastas locais…",
+  idle: "",
+};
+
+function applyAccentNow(color: string) {
+  const root = document.documentElement;
+  root.style.setProperty("--accent", color);
+  root.style.setProperty(
+    "--on-accent",
+    ["#ffffff", "#fff", "#f2f2f2", "#10b981", "#f97316"].includes(
+      color.toLowerCase(),
+    )
+      ? "#111"
+      : "#fff",
+  );
+}
+
+function formatStoreStatus(s?: AccountStatus) {
+  if (!s) return { cls: "no", text: "Verificando…" };
+  if (s.state === "connected") {
+    return { cls: "ok", text: s.detail };
+  }
+  if (s.state === "found") {
+    const text = s.detail.toLowerCase().startsWith("encontrado")
+      ? s.detail
+      : `Encontrado, ${s.detail}`;
+    return { cls: "ok", text };
+  }
+  if (s.state === "error") {
+    return { cls: "err", text: s.detail };
+  }
+  return { cls: "no", text: s.detail };
+}
+
+export function Settings() {
+  const client = useQueryClient();
+  const [activeNav, setActiveNav] = useState<string>("aparencia");
+  const [steamIdDraft, setSteamIdDraft] = useState<string | null>(null);
+  const [steamKey, setSteamKey] = useState("");
+  const [editingSteamKey, setEditingSteamKey] = useState(false);
+  const [steamKeySaved, setSteamKeySaved] = useState(false);
+  const [gridKey, setGridKey] = useState("");
+  const [editingGridKey, setEditingGridKey] = useState(false);
+  const [gridKeySaved, setGridKeySaved] = useState(false);
+  const [syncState, setSyncState] = useState<SyncProgress | null>(null);
+  const [error, setError] = useState("");
+
+  const { data: settings } = useQuery({
+    queryKey: ["settings"],
+    queryFn: getSettings,
+  });
+
+  const { data: accounts = [] } = useQuery({
+    queryKey: ["accounts"],
+    queryFn: accountStatus,
+  });
+
+  const { data: folders = [] } = useQuery({
+    queryKey: ["folders"],
+    queryFn: listFolders,
+  });
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    let active = true;
+    const promise = listen<SyncProgress>("sync-progress", (e) => {
+      if (!active) return;
+      setSyncState(e.payload.phase === "idle" ? null : e.payload);
+      if (e.payload.phase === "idle") {
+        void client.invalidateQueries({ queryKey: ["accounts"] });
+        void client.invalidateQueries({ queryKey: ["folders"] });
+      }
+    });
+    return () => {
+      active = false;
+      void promise.then((unlisten) => unlisten()).catch(() => {});
+    };
+  }, [client]);
+
+  const updateSettingsMut = useMutation({
+    mutationFn: (patch: Partial<SettingsData>) => setSettings(patch),
+    onSuccess: () => {
+      setError("");
+      void client.invalidateQueries({ queryKey: ["settings"] });
+    },
+    onError: (e) => setError(String(e)),
+  });
+
+  const saveSteamMut = useMutation({
+    mutationFn: async () => {
+      if (steamKey.trim()) {
+        await setSecret("steamApiKey", steamKey.trim());
+        setSteamKey("");
+        setSteamKeySaved(true);
+        setEditingSteamKey(false);
+      }
+      const nextId = (steamIdDraft ?? settings?.steamId ?? "").trim();
+      await setSettings({ steamId: nextId || null });
+      await syncNow();
+    },
+    onSuccess: () => {
+      setError("");
+      setSteamIdDraft(null);
+      void client.invalidateQueries();
+    },
+    onError: (e) => setError(String(e)),
+  });
+
+  const saveGridMut = useMutation({
+    mutationFn: async () => {
+      if (!gridKey.trim()) return;
+      await setSecret("steamGridDbKey", gridKey.trim());
+      setGridKey("");
+      setGridKeySaved(true);
+      setEditingGridKey(false);
+    },
+    onSuccess: () => {
+      setError("");
+      void client.invalidateQueries({ queryKey: ["accounts"] });
+    },
+    onError: (e) => setError(String(e)),
+  });
+
+  const folderToggleMut = useMutation({
+    mutationFn: ({ id, enabled }: { id: number; enabled: boolean }) =>
+      setFolderEnabled(id, enabled),
+    onSuccess: () => {
+      setError("");
+      void client.invalidateQueries({ queryKey: ["folders"] });
+    },
+    onError: (e) => setError(String(e)),
+  });
+
+  const folderRemoveMut = useMutation({
+    mutationFn: (id: number) => removeFolder(id),
+    onSuccess: () => {
+      setError("");
+      void client.invalidateQueries({ queryKey: ["folders"] });
+    },
+    onError: (e) => setError(String(e)),
+  });
+
+  const syncMut = useMutation({
+    mutationFn: syncNow,
+    onSuccess: () => {
+      setError("");
+      void client.invalidateQueries();
+    },
+    onError: (e) => setError(String(e)),
+  });
+
+  const toastMut = useMutation({
+    mutationFn: testToast,
+    onError: (e) => setError(String(e)),
+  });
+
+  async function pickFolder(kind: Folder["kind"]) {
+    setError("");
+    try {
+      const selected = await open({ directory: true, multiple: false });
+      if (typeof selected === "string" && selected) {
+        await addFolder(kind, selected);
+        void client.invalidateQueries({ queryKey: ["folders"] });
+      }
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  const s: SettingsData = settings ?? {
+    theme: "dark",
+    accent: "#8b5cf6",
+    startScreen: "home",
+    notifyCard: true,
+    notifyWindows: true,
+    notifySound: true,
+    notifyPosition: "bottom-right",
+    autostart: true,
+    steamId: null,
+  };
+
+  const byKind = (kind: AccountStatus["kind"]) =>
+    accounts.find((a) => a.kind === kind);
+  const steamAcc = byKind("steam");
+  const epicAcc = byKind("epic");
+  const gogAcc = byKind("gog");
+  const gridAcc = byKind("steamgriddb");
+
+  const hasSteamKey =
+    steamKeySaved ||
+    (steamAcc !== undefined && steamAcc.state !== "missing_key");
+  const showSteamKeyInput = !hasSteamKey || editingSteamKey;
+
+  const hasGridKey = gridKeySaved || gridAcc?.state === "connected";
+  const showGridKeyInput = !hasGridKey || editingGridKey;
+
+  const gameFolders = folders.filter((f) => f.kind === "games");
+  const achFolders = folders.filter((f) => f.kind === "achievements");
+
+  const steamBadge = formatStoreStatus(steamAcc);
+  const epicBadge = formatStoreStatus(epicAcc);
+  const gogBadge = formatStoreStatus(gogAcc);
+
+  const syncPct =
+    syncState && syncState.total > 0
+      ? Math.min(100, Math.round((syncState.done / syncState.total) * 100))
+      : undefined;
+
+  return (
+    <main className="wrap" id="config">
+      <div className="title cfg-top">
+        <h1>Configurações</h1>
+        <button
+          type="button"
+          className="btn soft sm sp"
+          disabled={syncMut.isPending}
+          onClick={() => syncMut.mutate()}
+        >
+          <ArrowsClockwise />
+          {syncMut.isPending ? "Sincronizando…" : "Sincronizar agora"}
+        </button>
+      </div>
+
+      {syncState && syncState.phase !== "idle" && (
+        <div className="sync-bar" role="status">
+          <div className="sync-bar-head">
+            <span>{PHASE_LABELS[syncState.phase]}</span>
+            {syncState.total > 0 && (
+              <span>
+                {syncState.done} de {syncState.total}
+              </span>
+            )}
+          </div>
+          <div
+            className="bar"
+            role="progressbar"
+            aria-valuenow={syncPct}
+            aria-valuemin={0}
+            aria-valuemax={100}
+          >
+            <b style={{ width: (syncPct ?? 35) + "%" }} />
+          </div>
+          {syncState.error && <small role="alert">{syncState.error}</small>}
+        </div>
+      )}
+
+      {error && <p role="alert">{error}</p>}
+
+      <div className="cfg" style={{ marginTop: 22 }}>
+        <nav className="cnav" aria-label="Seções de configurações">
+          {SECTIONS.map((sec) => (
+            <button
+              key={sec.id}
+              type="button"
+              className={activeNav === sec.id ? "on" : ""}
+              onClick={() => {
+                setActiveNav(sec.id);
+                document
+                  .getElementById("cfg-" + sec.id)
+                  ?.scrollIntoView({ behavior: "smooth", block: "start" });
+              }}
+            >
+              {sec.label}
+            </button>
+          ))}
+        </nav>
+
+        <div>
+          <section id="cfg-aparencia" className="sec card">
+            <h2>Aparência</h2>
+
+            <div className="opt">
+              <div className="tx">
+                <b>Tema</b>
+                <span>
+                  Escuro deixa a arte dos jogos ocupar a tela toda.
+                </span>
+              </div>
+              <Segmented
+                value={s.theme}
+                options={[
+                  { value: "dark", label: "Escuro" },
+                  { value: "light", label: "Claro" },
+                  { value: "system", label: "Igual ao Windows" },
+                ]}
+                onChange={(theme) => updateSettingsMut.mutate({ theme })}
+              />
+            </div>
+
+            <div className="opt">
+              <div className="tx">
+                <b>Cor de destaque</b>
+                <span>
+                  Usada no botão Jogar, nos selos 100% e nas conquistas raras.
+                </span>
+              </div>
+              <div className="sw">
+                {ACCENTS.map((a) => {
+                  const selected =
+                    s.accent.toLowerCase() === a.color.toLowerCase();
+                  return (
+                    <button
+                      key={a.color}
+                      type="button"
+                      title={a.name}
+                      aria-label={a.name}
+                      aria-pressed={selected}
+                      data-color={a.color}
+                      className={selected ? "on" : ""}
+                      style={{
+                        background: a.color,
+                        color: a.color === "#f2f2f2" ? "#111" : "#fff",
+                      }}
+                      onClick={() => {
+                        applyAccentNow(a.color);
+                        updateSettingsMut.mutate({ accent: a.color });
+                      }}
+                    >
+                      {selected && <Check size={15} weight="bold" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="opt">
+              <div className="tx">
+                <b>Abrir o Orbit na</b>
+                <span>Tela que aparece quando o app abre.</span>
+              </div>
+              <Segmented
+                value={s.startScreen}
+                options={[
+                  { value: "home", label: "Home" },
+                  { value: "library", label: "Biblioteca" },
+                ]}
+                onChange={(startScreen) =>
+                  updateSettingsMut.mutate({ startScreen })
+                }
+              />
+            </div>
+
+            <div className="opt">
+              <div className="tx">
+                <b>Abrir junto com o Windows</b>
+                <span>
+                  Inicia minimizado na bandeja para acompanhar sessões e avisos.
+                </span>
+              </div>
+              <Toggle
+                label="Abrir junto com o Windows"
+                hideLabel
+                checked={s.autostart}
+                onChange={(autostart) =>
+                  updateSettingsMut.mutate({ autostart })
+                }
+              />
+            </div>
+          </section>
+
+          <section id="cfg-contas" className="sec card">
+            <h2>Contas e lojas</h2>
+
+            <div className="opt">
+              <div className="lead">
+                <SourceIcon kind="steam" size={20} />
+              </div>
+              <div className="tx">
+                <b>Steam</b>
+                <span>
+                  Jogos instalados lidos do PC e biblioteca completa pela Steam
+                  Web API.
+                </span>
+              </div>
+              <div className={"st " + steamBadge.cls}>
+                {steamBadge.cls === "ok" && <CheckCircle weight="fill" />}
+                {steamBadge.cls === "err" && <WarningCircle weight="fill" />}
+                {steamBadge.text}
+              </div>
+            </div>
+
+            <form
+              className="ra"
+              onSubmit={(e) => {
+                e.preventDefault();
+                saveSteamMut.mutate();
+              }}
+            >
+              <div className="field">
+                <label htmlFor="steam-id">Perfil Steam</label>
+                <input
+                  id="steam-id"
+                  placeholder="ID, link ou nome do perfil"
+                  value={steamIdDraft ?? s.steamId ?? ""}
+                  onChange={(e) => setSteamIdDraft(e.target.value)}
+                />
+              </div>
+              {showSteamKeyInput ? (
+                <div className="field">
+                  <label htmlFor="steam-key">Chave da Steam Web API</label>
+                  <input
+                    id="steam-key"
+                    type="password"
+                    autoComplete="off"
+                    placeholder="Cole a chave aqui"
+                    value={steamKey}
+                    onChange={(e) => setSteamKey(e.target.value)}
+                  />
+                </div>
+              ) : (
+                <div className="field key-saved">
+                  <label>Chave da Steam Web API</label>
+                  <div className="key-saved-row">
+                    <span>Chave salva com segurança</span>
+                    <button
+                      type="button"
+                      className="btn soft sm"
+                      onClick={() => setEditingSteamKey(true)}
+                    >
+                      Trocar chave
+                    </button>
+                  </div>
+                </div>
+              )}
+              <button
+                type="submit"
+                className="btn acc sm"
+                disabled={saveSteamMut.isPending}
+              >
+                {saveSteamMut.isPending ? "Salvando…" : "Salvar Steam"}
+              </button>
+            </form>
+
+            <div className="opt">
+              <div className="lead">
+                <SourceIcon kind="epic" size={20} />
+              </div>
+              <div className="tx">
+                <b>Epic Games</b>
+                <span>Jogos lidos do launcher da Epic instalado no PC.</span>
+              </div>
+              <div className={"st " + epicBadge.cls}>
+                {epicBadge.cls === "ok" && <CheckCircle weight="fill" />}
+                {epicBadge.cls === "err" && <WarningCircle weight="fill" />}
+                {epicBadge.text}
+              </div>
+            </div>
+
+            <div className="opt">
+              <div className="lead">
+                <SourceIcon kind="gog" size={20} />
+              </div>
+              <div className="tx">
+                <b>GOG Galaxy</b>
+                <span>
+                  Jogos e horas lidos do banco local do GOG Galaxy.
+                </span>
+              </div>
+              <div className={"st " + gogBadge.cls}>
+                {gogBadge.cls === "ok" && <CheckCircle weight="fill" />}
+                {gogBadge.cls === "err" && <WarningCircle weight="fill" />}
+                {gogBadge.text}
+              </div>
+            </div>
+
+            <div className="opt">
+              <div className="lead">
+                <ImageSquare size={20} />
+              </div>
+              <div className="tx">
+                <b>SteamGridDB</b>
+                <span>Busca automática de capas para jogos sem loja.</span>
+              </div>
+              <div
+                className={"st " + (hasGridKey ? "ok" : "no")}
+              >
+                {hasGridKey && <CheckCircle weight="fill" />}
+                {hasGridKey ? "Chave configurada" : "Não configurado"}
+              </div>
+            </div>
+
+            <form
+              className="ra"
+              onSubmit={(e) => {
+                e.preventDefault();
+                saveGridMut.mutate();
+              }}
+            >
+              {showGridKeyInput ? (
+                <>
+                  <div className="field">
+                    <label htmlFor="grid-key">Chave do SteamGridDB</label>
+                    <input
+                      id="grid-key"
+                      type="password"
+                      autoComplete="off"
+                      placeholder="Cole a chave aqui"
+                      value={gridKey}
+                      onChange={(e) => setGridKey(e.target.value)}
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    className="btn acc sm"
+                    disabled={!gridKey.trim() || saveGridMut.isPending}
+                  >
+                    Salvar SteamGridDB
+                  </button>
+                </>
+              ) : (
+                <div className="key-saved-row">
+                  <span>Chave salva com segurança</span>
+                  <button
+                    type="button"
+                    className="btn soft sm"
+                    onClick={() => setEditingGridKey(true)}
+                  >
+                    Trocar chave do SteamGridDB
+                  </button>
+                </div>
+              )}
+            </form>
+
+            <div className="opt">
+              <div className="lead">
+                <Joystick size={20} />
+              </div>
+              <div className="tx">
+                <b>RetroAchievements</b>
+                <span>
+                  Conquistas de jogos retrô jogados em emuladores.
+                </span>
+              </div>
+              <div className="st no">Em breve</div>
+            </div>
+          </section>
+
+          <section id="cfg-pastas" className="sec card">
+            <h2>Pastas de jogos</h2>
+            <p className="sec-desc">
+              Jogos fora das lojas. O Orbit procura os jogos nessas pastas e
+              adiciona na Biblioteca.
+            </p>
+            {gameFolders.length ? (
+              gameFolders.map((f) => (
+                <div key={f.id} className="opt">
+                  <div className="lead">
+                    <FolderIcon size={20} />
+                  </div>
+                  <div className="tx">
+                    <b>{f.path}</b>
+                    <span>{f.summary}</span>
+                  </div>
+                  <Toggle
+                    label={`Ativar pasta ${f.path}`}
+                    hideLabel
+                    checked={f.enabled}
+                    onChange={(enabled) =>
+                      folderToggleMut.mutate({ id: f.id, enabled })
+                    }
+                  />
+                  <button
+                    type="button"
+                    className="btn soft sm icon-only"
+                    aria-label={`Remover ${f.path}`}
+                    onClick={() => folderRemoveMut.mutate(f.id)}
+                  >
+                    <Trash size={15} />
+                  </button>
+                </div>
+              ))
+            ) : (
+              <p className="empty-list">Nenhuma pasta de jogos configurada.</p>
+            )}
+            <button
+              type="button"
+              className="btn soft sm"
+              style={{ marginTop: 10 }}
+              onClick={() => pickFolder("games")}
+            >
+              <FolderPlus />
+              Adicionar pasta
+            </button>
+          </section>
+
+          <section className="sec card">
+            <h2>Pastas de conquistas</h2>
+            <p className="sec-desc">
+              Onde ficam os arquivos de conquista dos emuladores. O Orbit
+              observa essas pastas e avisa na hora em que uma conquista é
+              desbloqueada.
+            </p>
+            {achFolders.length ? (
+              achFolders.map((f) => (
+                <div key={f.id} className="opt">
+                  <div className="lead">
+                    <Trophy size={20} />
+                  </div>
+                  <div className="tx">
+                    <b>{f.path}</b>
+                    <span>{f.summary}</span>
+                  </div>
+                  <Toggle
+                    label={`Ativar pasta ${f.path}`}
+                    hideLabel
+                    checked={f.enabled}
+                    onChange={(enabled) =>
+                      folderToggleMut.mutate({ id: f.id, enabled })
+                    }
+                  />
+                  <button
+                    type="button"
+                    className="btn soft sm icon-only"
+                    aria-label={`Remover ${f.path}`}
+                    onClick={() => folderRemoveMut.mutate(f.id)}
+                  >
+                    <Trash size={15} />
+                  </button>
+                </div>
+              ))
+            ) : (
+              <p className="empty-list">
+                Nenhuma pasta de conquistas configurada.
+              </p>
+            )}
+            <button
+              type="button"
+              className="btn soft sm"
+              style={{ marginTop: 10 }}
+              onClick={() => pickFolder("achievements")}
+            >
+              <FolderPlus />
+              Adicionar pasta
+            </button>
+          </section>
+
+          <section id="cfg-notificacoes" className="sec card">
+            <h2>Notificações</h2>
+
+            <div className="opt">
+              <div className="tx">
+                <b>Aviso dentro do jogo</b>
+                <span>
+                  Cartão no canto da tela. Funciona em janela e em tela cheia
+                  sem borda.
+                </span>
+              </div>
+              <Toggle
+                label="Aviso dentro do jogo"
+                hideLabel
+                checked={s.notifyCard}
+                onChange={(notifyCard) =>
+                  updateSettingsMut.mutate({ notifyCard })
+                }
+              />
+            </div>
+
+            <div className="opt">
+              <div className="tx">
+                <b>Notificação do Windows</b>
+                <span>Também aparece na central de notificações.</span>
+              </div>
+              <Toggle
+                label="Notificação do Windows"
+                hideLabel
+                checked={s.notifyWindows}
+                onChange={(notifyWindows) =>
+                  updateSettingsMut.mutate({ notifyWindows })
+                }
+              />
+            </div>
+
+            <div className="opt">
+              <div className="tx">
+                <b>Som</b>
+                <span>Toca um som curto ao desbloquear.</span>
+              </div>
+              <Toggle
+                label="Som"
+                hideLabel
+                checked={s.notifySound}
+                onChange={(notifySound) =>
+                  updateSettingsMut.mutate({ notifySound })
+                }
+              />
+            </div>
+
+            <div className="opt">
+              <div className="tx">
+                <b>Posição do aviso</b>
+              </div>
+              <Segmented
+                value={s.notifyPosition}
+                options={[
+                  { value: "top-right", label: "Em cima à direita" },
+                  { value: "bottom-right", label: "Embaixo à direita" },
+                  { value: "bottom-left", label: "Embaixo à esquerda" },
+                ]}
+                onChange={(notifyPosition) =>
+                  updateSettingsMut.mutate({ notifyPosition })
+                }
+              />
+            </div>
+
+            <div className="opt">
+              <div className="tx">
+                <b>Ver como fica</b>
+                <span>Mostra um aviso de teste.</span>
+              </div>
+              <button
+                type="button"
+                className="btn soft sm"
+                disabled={toastMut.isPending}
+                onClick={() => toastMut.mutate()}
+              >
+                Testar aviso
+              </button>
+            </div>
+          </section>
+
+          <section id="cfg-sobre" className="sec card">
+            <h2>Sobre</h2>
+            <div className="opt">
+              <div className="tx">
+                <b>Orbit</b>
+                <span>Versão 0.1.0 · Licença MIT</span>
+              </div>
+            </div>
+            <div className="opt">
+              <div className="tx">
+                <b>Privacidade</b>
+                <span>Seus dados ficam só neste PC.</span>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </main>
+  );
+}

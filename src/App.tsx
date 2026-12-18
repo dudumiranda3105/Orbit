@@ -5,26 +5,23 @@ import {
   Route,
   Navigate,
   useLocation,
-  Link,
 } from "react-router-dom";
 import {
   QueryClient,
   QueryClientProvider,
   useQuery,
   useQueryClient,
-  useMutation,
 } from "@tanstack/react-query";
 import { listen } from "@tauri-apps/api/event";
 import { isTauri } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
 import * as api from "./lib/api";
 import { TopBar } from "./components/TopBar";
-import { Segmented } from "./components/Segmented";
 import { Home } from "./screens/Home";
 import { Library } from "./screens/Library";
 import { GameDetail } from "./screens/GameDetail";
 import { Achievements } from "./screens/Achievements";
 import { Profile } from "./screens/Profile";
+import { Settings } from "./screens/Settings";
 const client = new QueryClient({
   defaultOptions: {
     queries: { retry: false, staleTime: 30000, refetchOnWindowFocus: false },
@@ -113,101 +110,6 @@ function Shell() {
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </>
-  );
-}
-function Settings() {
-  const { data } = useQuery({
-    queryKey: ["settings"],
-    queryFn: api.getSettings,
-  });
-  const client = useQueryClient();
-  const [id, setId] = useState(""),
-    [key, setKey] = useState("");
-  const save = useMutation({
-    mutationFn: async (action: "steam" | "folder" | "sync") => {
-      if (action === "folder") {
-        const path = await open({ directory: true, multiple: false });
-        if (!path) return false;
-        await api.addFolder("games", path);
-      }
-      if (action === "steam") {
-        if (key) {
-          await api.setSecret("steamApiKey", key);
-          setKey("");
-        }
-        await api.setSettings({ steamId: id.trim() });
-      }
-      await api.syncNow();
-      return true;
-    },
-    onSettled: () => client.invalidateQueries(),
-  });
-  const theme = useMutation({
-    mutationFn: (theme: api.Settings["theme"]) => api.setSettings({ theme }),
-  });
-  return (
-    <main className="wrap">
-      <div className="title">
-        <h1>Configurações</h1>
-      </div>
-      <section className="card setup">
-        <h2>Aparência</h2>
-        <Segmented
-          value={data?.theme || "dark"}
-          options={[
-            { label: "Escuro", value: "dark" },
-            { label: "Claro", value: "light" },
-            { label: "Sistema", value: "system" },
-          ]}
-          onChange={(v: api.Settings["theme"]) => theme.mutate(v)}
-        />
-        <h2>Biblioteca</h2>
-        <button
-          className="btn soft"
-          disabled={save.isPending}
-          onClick={() => save.mutate("folder")}
-        >
-          Adicionar pasta de jogos
-        </button>
-        <h2>Steam</h2>
-        <label className="field">
-          Steam ID ou perfil
-          <input
-            placeholder={data?.steamId || "Steam ID"}
-            value={id}
-            onChange={(e) => setId(e.target.value)}
-          />
-        </label>
-        <label className="field">
-          Chave da API
-          <input
-            autoComplete="off"
-            type="password"
-            value={key}
-            onChange={(e) => setKey(e.target.value)}
-          />
-        </label>
-        <button
-          className="btn acc"
-          disabled={!id.trim() || save.isPending}
-          onClick={() => save.mutate("steam")}
-        >
-          Conectar Steam
-        </button>
-        <button
-          className="btn soft"
-          disabled={save.isPending}
-          onClick={() => save.mutate("sync")}
-        >
-          Sincronizar agora
-        </button>
-        {save.isPending && <p role="status">Sincronizando…</p>}
-        {(save.error || theme.error) && (
-          <p role="alert">{String(save.error || theme.error)}</p>
-        )}
-        {save.data && <Link to="/biblioteca">Ver biblioteca</Link>}
-      </section>
-    </main>
   );
 }
 export default function App() {

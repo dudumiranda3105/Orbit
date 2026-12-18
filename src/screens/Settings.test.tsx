@@ -1,0 +1,280 @@
+// @vitest-environment jsdom
+import {
+  render,
+  screen,
+  fireEvent,
+  waitFor,
+  cleanup,
+  act,
+} from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { it, expect, vi, afterEach } from "vitest";
+import { QueryClientProvider, QueryClient } from "@tanstack/react-query";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { open } from "@tauri-apps/plugin-dialog";
+import { Settings } from "./Settings";
+import type {
+  AccountStatus,
+  Folder,
+  Settings as SettingsData,
+  SyncProgress,
+} from "../lib/api";
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(),
+  isTauri: () => true,
+}));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+  document.documentElement.style.removeProperty("--accent");
+});
+
+const defaultSettings: SettingsData = {
+  theme: "dark",
+  accent: "#8b5cf6",
+  startScreen: "home",
+  notifyCard: true,
+  notifyWindows: true,
+  notifySound: true,
+  notifyPosition: "bottom-right",
+  autostart: true,
+  steamId: "76561198000000001",
+};
+
+const defaultAccounts: AccountStatus[] = [
+  {
+    kind: "steam",
+    state: "connected",
+    detail: "Conectado como iSoft, 31 jogos",
+    count: 31,
+  },
+  { kind: "epic", state: "found", detail: "8 jogos", count: 8 },
+  {
+    kind: "gog",
+    state: "not_found",
+    detail: "Não encontrado neste PC",
+    count: null,
+  },
+  {
+    kind: "steamgriddb",
+    state: "missing_key",
+    detail: "Informe a chave do SteamGridDB",
+    count: null,
+  },
+];
+
+const defaultFolders: Folder[] = [
+  {
+    id: 1,
+    kind: "games",
+    path: "D:\\Jogos",
+    enabled: true,
+    summary: "12 jogos",
+  },
+  {
+    id: 2,
+    kind: "achievements",
+    path: "D:\\Conquistas",
+    enabled: true,
+    summary: "2 arquivos",
+  },
+];
+
+function setup(opts?: {
+  settings?: Partial<SettingsData>;
+  accounts?: AccountStatus[];
+  folders?: Folder[];
+}) {
+  let syncCb: ((e: { payload: SyncProgress }) => void) | null = null;
+  vi.mocked(listen).mockImplementation(async (_name, cb) => {
+    syncCb = cb as unknown as (e: { payload: SyncProgress }) => void;
+    return () => {};
+  });
+  const s = { ...defaultSettings, ...opts?.settings };
+  const accounts = opts?.accounts ?? defaultAccounts;
+  const folders = opts?.folders ?? defaultFolders;
+  vi.mocked(invoke).mockImplementation(async (cmd) => {
+    if (cmd === "get_settings") return s;
+    if (cmd === "account_status") return accounts;
+    if (cmd === "list_folders") return folders;
+    return undefined;
+  });
+
+  render(
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
+      <MemoryRouter>
+        <Settings />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+
+  return {
+    emitSync: (payload: SyncProgress) => {
+      act(() => {
+        syncCb?.({ payload });
+      });
+    },
+  };
+}
+
+it("controla aparência, 6 cores na ordem certa, início e autostart", async () => {
+  setup();
+  await screen.findByRole("heading", { name: "Aparência" });
+
+  // Tema: Escuro, Claro, Igual ao Windows
+  expect(screen.getByRole("button", { name: "Escuro" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Igual ao Windows" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Claro" }));
+  await waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith("set_settings", {
+      patch: { theme: "light" },
+    }),
+  );
+
+  // 6 cores na ordem das Global Constraints
+  const swatches = Array.from(document.querySelectorAll<HTMLButtonElement>(".sw button"));
+  expect(swatches.map((b) => b.dataset.color)).toEqual([
+    "#8b5cf6",
+    "#5b67ff",
+    "#10b981",
+    "#ec4899",
+    "#f97316",
+    "#f2f2f2",
+  ]);
+  fireEvent.click(swatches[2]); // Verde #10b981
+  expect(document.documentElement.style.getPropertyValue("--accent")).toBe(
+    "#10b981",
+  );
+  await waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith("set_settings", {
+      patch: { accent: "#10b981" },
+    }),
+  );
+
+  // Abrir o Orbit na Home ou Biblioteca
+  fireEvent.click(screen.getByRole("button", { name: "Biblioteca" }));
+  await waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith("set_settings", {
+      patch: { startScreen: "library" },
+    }),
+  );
+
+  // Abrir junto com o Windows
+  fireEvent.click(screen.getByRole("switch", { name: "Abrir junto com o Windows" }));
+  await waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith("set_settings", {
+      patch: { autostart: false },
+    }),
+  );
+});
+
+it("exibe contas, esconde chave salva, mostra RetroAchievements em breve sem campos", async () => {
+  setup();
+  await screen.findByText("Conectado como iSoft, 31 jogos");
+  expect(screen.getByText("Encontrado, 8 jogos")).toBeTruthy();
+  expect(screen.getByText("Não encontrado neste PC")).toBeTruthy();
+  expect(screen.getByText("Em breve")).toBeTruthy();
+
+  // Chave da Steam está salva e escondida até clicar em "Trocar chave"
+  expect(screen.queryByLabelText("Chave da Steam Web API")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Trocar chave" }));
+  const keyInput = screen.getByLabelText("Chave da Steam Web API");
+  fireEvent.change(keyInput, { target: { value: "NOVA-CHAVE" } });
+  const profileInput = screen.getByLabelText("Perfil Steam");
+  fireEvent.change(profileInput, { target: { value: "isoft_br" } });
+  fireEvent.click(screen.getByRole("button", { name: "Salvar Steam" }));
+
+  await waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith("set_secret", {
+      key: "steamApiKey",
+      value: "NOVA-CHAVE",
+    }),
+  );
+  await waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith("set_settings", {
+      patch: { steamId: "isoft_br" },
+    }),
+  );
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("sync_now"));
+  // Depois de salvo, o campo da chave volta a ficar escondido
+  await waitFor(() =>
+    expect(screen.queryByLabelText("Chave da Steam Web API")).toBeNull(),
+  );
+
+  // SteamGridDB salva chave
+  const gridInput = screen.getByLabelText("Chave do SteamGridDB");
+  fireEvent.change(gridInput, { target: { value: "GRID-123" } });
+  fireEvent.click(screen.getByRole("button", { name: "Salvar SteamGridDB" }));
+  await waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith("set_secret", {
+      key: "steamGridDbKey",
+      value: "GRID-123",
+    }),
+  );
+
+  // RetroAchievements não tem campos
+  const raRow = screen.getByText("RetroAchievements").closest(".opt")!;
+  expect(raRow.parentElement?.querySelector("input[placeholder*='Retro']")).toBeNull();
+});
+
+it("gerencia pastas, notificações, sobre e barra de sincronização", async () => {
+  vi.mocked(open).mockResolvedValue("E:\\MaisJogos");
+  const { emitSync } = setup();
+  await screen.findByText("D:\\Jogos");
+  expect(screen.getByText("D:\\Conquistas")).toBeTruthy();
+
+  // Alternar e remover pasta
+  fireEvent.click(
+    screen.getByRole("switch", { name: "Ativar pasta D:\\Jogos" }),
+  );
+  await waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith("set_folder_enabled", {
+      id: 1,
+      enabled: false,
+    }),
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Remover D:\\Conquistas" }));
+  await waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith("remove_folder", { id: 2 }),
+  );
+
+  // Adicionar pasta
+  const addButtons = screen.getAllByRole("button", { name: /Adicionar pasta/ });
+  fireEvent.click(addButtons[0]);
+  await waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith("add_folder", {
+      kind: "games",
+      path: "E:\\MaisJogos",
+    }),
+  );
+
+  // Notificações + posição + Testar aviso
+  fireEvent.click(screen.getByRole("button", { name: "Em cima à direita" }));
+  await waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith("set_settings", {
+      patch: { notifyPosition: "top-right" },
+    }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Testar aviso" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("test_toast"));
+
+  // Sobre
+  expect(screen.getByText(/0\.1\.0/)).toBeTruthy();
+  expect(screen.getByText(/MIT/)).toBeTruthy();
+  expect(screen.getByText("Seus dados ficam só neste PC.")).toBeTruthy();
+
+  // Barra de progresso enquanto sync-progress != idle
+  expect(screen.queryByRole("progressbar")).toBeNull();
+  emitSync({ phase: "steam", done: 3, total: 10, error: null });
+  expect(screen.getByRole("progressbar")).toBeTruthy();
+  emitSync({ phase: "idle", done: 10, total: 10, error: null });
+  expect(screen.queryByRole("progressbar")).toBeNull();
+});
