@@ -1,3 +1,4 @@
+mod db;
 mod error;
 mod sources;
 mod artwork;
