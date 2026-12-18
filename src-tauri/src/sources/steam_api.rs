@@ -89,7 +89,7 @@ impl SteamApi {
         let (status, body) = self
             .get("/ISteamUser/ResolveVanityURL/v1", &[("vanityurl", vanity.as_str())])
             .await?;
-        ensure_ok(status)?;
+        ensure_ok(status, &body)?;
         let json = parse(&body)?;
         let resp = &json["response"];
         if resp.get("success").and_then(Value::as_u64) == Some(1) {
@@ -111,7 +111,7 @@ impl SteamApi {
                 ],
             )
             .await?;
-        ensure_ok(status)?;
+        ensure_ok(status, &body)?;
         let json = parse(&body)?;
         let response = &json["response"];
         let Some(games) = response.get("games").and_then(Value::as_array) else {
@@ -149,7 +149,7 @@ impl SteamApi {
         if status.as_u16() == 400 {
             return Ok(vec![]);
         }
-        ensure_ok(status)?;
+        ensure_ok(status, &body)?;
         let json = parse(&body)?;
         let Some(items) = json["game"]["availableGameStats"]["achievements"].as_array() else {
             return Ok(vec![]);
@@ -182,7 +182,7 @@ impl SteamApi {
         if status.as_u16() == 400 {
             return Ok(vec![]);
         }
-        ensure_ok(status)?;
+        ensure_ok(status, &body)?;
         let json = parse(&body)?;
         let stats = &json["playerstats"];
         if stats.get("success").and_then(Value::as_bool) == Some(false) {
@@ -212,7 +212,11 @@ impl SteamApi {
                 &[("gameid", appid.as_str())],
             )
             .await?;
-        ensure_ok(status)?;
+        // App sem estatísticas: a Steam responde 400 ou 403. Chave recusada aparece nos outros endpoints.
+        if matches!(status.as_u16(), 400 | 403) {
+            return Ok(HashMap::new());
+        }
+        ensure_ok(status, &body)?;
         let json = parse(&body)?;
         let mut map = HashMap::new();
         if let Some(items) = json["achievementpercentages"]["achievements"].as_array() {
@@ -231,7 +235,7 @@ impl SteamApi {
         let (status, body) = self
             .get("/ISteamUser/GetPlayerSummaries/v2", &[("steamids", steam_id)])
             .await?;
-        ensure_ok(status)?;
+        ensure_ok(status, &body)?;
         let json = parse(&body)?;
         let player = json["response"]["players"]
             .as_array()
@@ -274,9 +278,6 @@ impl SteamApi {
             .await
             .map_err(|e| AppError::Http(e.without_url()))?;
         let status = response.status();
-        if matches!(status.as_u16(), 401 | 403) {
-            return Err(AppError::Api(KEY_MSG.into()));
-        }
         let body = response
             .text()
             .await
@@ -285,9 +286,25 @@ impl SteamApi {
     }
 }
 
-fn ensure_ok(status: reqwest::StatusCode) -> AppResult<()> {
+/// Perfil privado: a Steam responde 403 com `playerstats.error` falando em "not public".
+fn is_private_profile_body(body: &str) -> bool {
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| v["playerstats"]["error"].as_str().map(str::to_lowercase))
+        .is_some_and(|e| e.contains("not public") || e.contains("private"))
+}
+
+fn ensure_ok(status: reqwest::StatusCode, body: &str) -> AppResult<()> {
     if status.is_success() {
         Ok(())
+    } else if status.as_u16() == 401 {
+        Err(AppError::Api(KEY_MSG.into()))
+    } else if status.as_u16() == 403 {
+        if is_private_profile_body(body) {
+            Err(AppError::Api(PRIVATE_MSG.into()))
+        } else {
+            Err(AppError::Api(KEY_MSG.into()))
+        }
     } else if status.as_u16() == 429 {
         Err(AppError::Api("a Steam limitou as requisições, tente de novo em instantes".into()))
     } else {
@@ -513,6 +530,43 @@ mod tests {
         let list = api(&server).player_achievements("76561198000000000", 999).await.unwrap();
 
         assert!(list.is_empty());
+    }
+
+    #[tokio::test]
+    async fn private_profile_403_gives_private_message_not_key_error() {
+        let server = MockServer::start_async().await;
+        server
+            .mock_async(|when, then| {
+                when.method(GET).path("/ISteamUserStats/GetPlayerAchievements/v1");
+                then.status(403)
+                    .header("content-type", "application/json")
+                    .body(r#"{"playerstats":{"error":"Profile is not public","success":false}}"#);
+            })
+            .await;
+
+        let err = api(&server).player_achievements("76561198000000000", 570).await.unwrap_err();
+
+        let msg = err.to_string();
+        assert!(msg.contains("perfil ou detalhes de jogos privados na Steam"), "mensagem: {msg}");
+        assert!(!msg.contains("chave da Steam recusada"), "mensagem: {msg}");
+    }
+
+    #[tokio::test]
+    async fn global_percentages_403_gives_empty_map() {
+        let server = MockServer::start_async().await;
+        server
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/ISteamUserStats/GetGlobalAchievementPercentagesForApp/v2");
+                then.status(403)
+                    .header("content-type", "application/json")
+                    .body(r#"{"playerstats":{"error":"no stats","success":false}}"#);
+            })
+            .await;
+
+        let map = api(&server).global_percentages(999).await.unwrap();
+
+        assert!(map.is_empty());
     }
 
     #[tokio::test]
