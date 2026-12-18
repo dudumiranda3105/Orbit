@@ -3,27 +3,23 @@ use crate::{AppError, AppResult};
 use rusqlite::types::Value;
 use rusqlite::{params, params_from_iter, OptionalExtension, Row};
 
-fn fold(c: char) -> Option<char> {
-    let base = match c {
-        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' => 'a',
-        'ç' | 'ć' | 'č' => 'c',
-        'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ę' => 'e',
-        'ì' | 'í' | 'î' | 'ï' | 'ī' => 'i',
-        'ñ' | 'ń' => 'n',
-        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' => 'o',
-        'ù' | 'ú' | 'û' | 'ü' | 'ū' => 'u',
-        'ý' | 'ÿ' => 'y',
-        'š' | 'ś' => 's',
-        'ž' | 'ź' | 'ż' => 'z',
-        'ł' => 'l',
-        c => c,
-    };
-    base.is_alphanumeric().then_some(base)
-}
+use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
-/// Minúsculas, sem acentos, sem `™®©` e sem pontuação: só letras e números.
 pub fn norm_name(s: &str) -> String {
-    s.chars().flat_map(char::to_lowercase).filter_map(fold).collect()
+    s.nfd()
+        .flat_map(char::to_lowercase)
+        .filter(|c| !is_combining_mark(*c) && c.is_alphanumeric())
+        .map(|c| if c == 'ł' { 'l' } else { c })
+        .collect()
+}
+pub fn minutes(db: &Db, game: i64) -> AppResult<i64> {
+    Ok(db.conn().query_row(
+        "SELECT COALESCE((SELECT minutes FROM steam_playtime WHERE game_id=?1),0)
++ COALESCE(sum(ended_at-started_at),0)/60 FROM sessions t LEFT JOIN sources s ON t.source_id=s.id
+WHERE t.game_id=?1 AND (s.kind IS NULL OR s.kind!='steam')",
+        [game],
+        |r| r.get(0),
+    )?)
 }
 
 #[derive(Debug, Clone)]
@@ -132,6 +128,12 @@ fn game_row(r: &Row) -> rusqlite::Result<GameRow> {
 pub fn upsert_source(db: &Db, s: &NewSource) -> AppResult<i64> {
     let mut conn = db.conn();
     let tx = conn.transaction()?;
+    let id = upsert_in(&tx, s)?;
+    tx.commit()?;
+    Ok(id)
+}
+
+pub(crate) fn upsert_in(tx: &rusqlite::Transaction<'_>, s: &NewSource) -> AppResult<i64> {
     let existing: Option<i64> = tx
         .query_row(
             "SELECT id FROM sources WHERE kind = ?1 AND store_id = ?2",
@@ -166,7 +168,6 @@ pub fn upsert_source(db: &Db, s: &NewSource) -> AppResult<i64> {
             tx.last_insert_rowid()
         }
     };
-    tx.commit()?;
     Ok(id)
 }
 
@@ -268,6 +269,7 @@ mod tests {
     fn norm_name_ignores_case_marks_and_accents() {
         assert_eq!(norm_name("Call of Duty® 4"), norm_name("call of duty 4"));
         assert_eq!(norm_name("Call of Duty® 4"), "callofduty4");
+        assert_eq!(norm_name("Říše ąğş"), "riseags");
         assert_eq!(norm_name("Ação Total 2"), "acaototal2");
         assert_eq!(norm_name("Game™: The - Sequel©"), "gamethesequel");
     }

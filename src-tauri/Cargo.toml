@@ -30,6 +30,7 @@ winreg = "0.56.0"
 keyring = "4.2.0"
 rust-ini = "0.21"
 tokio = { version = "1.54.2", features = ["time", "macros", "rt-multi-thread"] }
+unicode-normalization = "0.1"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
