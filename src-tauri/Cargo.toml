@@ -27,6 +27,7 @@ rusqlite = { version = "0.44.0", features = ["bundled"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
 keyvalues-parser = "0.2.4"
 winreg = "0.56.0"
+keyring = "4.2.0"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
@@ -38,4 +39,6 @@ panic = "abort"
 strip = true
 
 [dev-dependencies]
+httpmock = "0.9.0"
 tempfile = "3.27.0"
+tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread"] }

@@ -1,5 +1,7 @@
 mod error;
 mod sources;
+mod artwork;
+mod secrets;
 
 pub use error::{AppError, AppResult};
 
