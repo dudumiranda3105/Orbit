@@ -17,6 +17,25 @@ body.over header {
   background: transparent;
   backdrop-filter: none;
 }
+/* véu suave atrás do topo enquanto ele está por cima da arte */
+header::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 -24px;
+  z-index: -1;
+  pointer-events: none;
+  opacity: 0;
+  background: linear-gradient(
+    180deg,
+    #000000a6 0%,
+    #00000066 56%,
+    #00000000 100%
+  );
+  transition: opacity 0.28s ease;
+}
+body.over:not(.scrolled) header::before {
+  opacity: 1;
+}
 body.over.scrolled header {
   background: color-mix(in srgb, var(--bg) 86%, transparent);
   backdrop-filter: blur(18px);
@@ -91,29 +110,26 @@ nav a.on {
 }
 /* topo por cima da arte, só no tema escuro */
 [data-theme="dark"] body.over nav a {
-  color: #ffffffa6;
+  color: #ffffffcc;
 }
 [data-theme="dark"] body.over nav a.on {
   color: #fff;
 }
 [data-theme="dark"] body.over .search,
 [data-theme="dark"] body.over .me {
-  background: #ffffff1a;
+  background: #ffffff24;
   backdrop-filter: blur(14px);
-  color: #ffffffa6;
+  color: #ffffffd9;
 }
 [data-theme="dark"] body.over .me b {
   color: #fff;
 }
 [data-theme="dark"] body.over .me span,
 [data-theme="dark"] body.over .gear {
-  color: #ffffffa6;
-}
-[data-theme="light"] body.over:not(.scrolled) header {
-  background: linear-gradient(180deg, #0004 0%, transparent 100%);
+  color: #ffffffd9;
 }
 [data-theme="light"] body.over:not(.scrolled) nav a {
-  color: #ffffffcc;
+  color: #ffffffd9;
 }
 [data-theme="light"] body.over:not(.scrolled) nav a.on {
   color: #fff;
@@ -205,10 +221,27 @@ nav a.on {
   border-radius: 0;
 }
 [data-theme="light"] .hero::after {
+  /* o fundo claro só entra no pé; o texto fica sobre um véu escuro (AA) */
   background:
-    linear-gradient(0deg, var(--bg) 3%, #0000 55%),
+    linear-gradient(0deg, var(--bg) 14%, #0000 33%),
+    linear-gradient(0deg, #000000b8 30%, #00000000 72%),
     linear-gradient(90deg, #000b 0%, #0000 55%),
     linear-gradient(180deg, #0007 0%, #0000 22%);
+}
+[data-theme="light"] .hero.short::after {
+  background:
+    linear-gradient(0deg, var(--bg) 0%, #0000 12%),
+    linear-gradient(0deg, #000000b8 8%, #00000000 62%),
+    linear-gradient(90deg, #000b 0%, #0000 55%),
+    linear-gradient(180deg, #0007 0%, #0000 22%);
+}
+[data-theme="light"] .hero .stats span,
+[data-theme="light"] .hero p {
+  color: #ffffffeb;
+}
+[data-theme="light"] .hero .btn.glass {
+  background: #ffffff33;
+  box-shadow: inset 0 0 0 1px #ffffff59;
 }
 .hero .in {
   position: absolute;
@@ -269,7 +302,7 @@ nav a.on {
 }
 .stats span {
   font-size: 13px;
-  color: #ffffffbf;
+  color: #ffffffd9;
 }
 
 /* ---------- capas ---------- */
@@ -976,9 +1009,24 @@ header .logo {
 .path {
   overflow-wrap: anywhere;
 }
+.ar {
+  grid-template-columns: 52px minmax(0, 1fr) auto;
+}
 .ar .r {
-  white-space: normal;
-  max-width: 235px;
+  white-space: nowrap;
+  max-width: 300px;
+  min-width: 0;
+}
+.ar .r em .g {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ar .r em .w {
+  flex: none;
+  color: var(--mute);
+  font-weight: 400;
 }
 .ar .r svg {
   flex: none;
@@ -1147,9 +1195,13 @@ fieldset {
   align-items: center;
   gap: 5px;
 }
-.fact-path {
+.facts > div > b.fact-path {
   font-weight: 500;
   color: var(--mute);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  overflow-wrap: normal;
 }
 .stars {
   color: var(--accent);
@@ -1476,6 +1528,28 @@ fieldset {
   width: 72px;
   height: 72px;
   border-radius: 10px;
+}
+/* sem ícone da conquista: mostra o nome ao lado do troféu */
+.troph .ic.noicon {
+  width: 176px;
+  display: flex;
+  justify-content: flex-start;
+  gap: 10px;
+  padding: 0 14px;
+  color: var(--ink);
+  font: 600 13px/1.3 var(--head);
+  text-align: left;
+}
+.troph .ic.noicon svg {
+  flex: none;
+  font-size: 22px;
+  color: var(--accent);
+}
+.troph .ic.noicon span {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 .pside {
   display: flex;
@@ -2155,7 +2229,7 @@ code {
     max-width: 520px;
   }
   .ar .r {
-    max-width: 185px;
+    max-width: 220px;
   }
   .hero .in {
     left: 32px;
