@@ -5,3 +5,5 @@ pub mod epic;
 pub mod gog;
 #[allow(dead_code)]
 pub mod steam_local;
+#[allow(dead_code)]
+pub mod folders;
