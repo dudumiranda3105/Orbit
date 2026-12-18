@@ -42,6 +42,11 @@ const PRIVATE_MSG: &str = "perfil ou detalhes de jogos privados na Steam";
 /// Mensagem do erro HTTP 429; o sync usa esta constante para saber que deve parar o loop.
 pub const RATE_LIMITED_MSG: &str =
     "a Steam limitou as requisições; a sincronização parou e continua na próxima vez";
+/// Erros que valem para a conta inteira (limite, chave recusada, perfil privado): o sync para.
+/// Qualquer outro erro é de um jogo só e o sync segue para o próximo.
+pub fn is_fatal_sync_error(e: &AppError) -> bool {
+    matches!(e, AppError::Api(m) if m == RATE_LIMITED_MSG || m == KEY_MSG || m == PRIVATE_MSG)
+}
 const NOT_FOUND_MSG: &str = "perfil Steam não encontrado";
 
 pub struct SteamApi {
@@ -316,7 +321,7 @@ fn ensure_ok(status: reqwest::StatusCode, body: &str) -> AppResult<()> {
             Err(AppError::Api(KEY_MSG.into()))
         }
     } else if status.as_u16() == 429 {
-        Err(AppError::Api("a Steam limitou as requisições, tente de novo em instantes".into()))
+        Err(AppError::Api(RATE_LIMITED_MSG.into()))
     } else {
         Err(AppError::Api(format!("a Steam respondeu com erro HTTP {}", status.as_u16())))
     }

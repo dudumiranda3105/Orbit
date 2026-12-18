@@ -11,10 +11,14 @@ pub mod sessions;
 pub mod settings;
 
 /// Cada migração é um script SQL; `PRAGMA user_version` guarda quantas já rodaram.
-const MIGRATIONS: &[&str] = &[
-    include_str!("schema.sql"),
+/// Cada item: o SQL e, opcionalmente, (tabela, coluna) que ele cria; se a coluna já existir, o SQL é pulado.
+const MIGRATIONS: &[(&str, Option<(&str, &str)>)] = &[
+    (include_str!("schema.sql"), None),
     // exe_user = 1: o usuário escolheu o executável; o sync não sobrescreve exe_path/install_dir.
-    "ALTER TABLE sources ADD COLUMN exe_user INTEGER NOT NULL DEFAULT 0;",
+    (
+        "ALTER TABLE sources ADD COLUMN exe_user INTEGER NOT NULL DEFAULT 0;",
+        Some(("sources", "exe_user")),
+    ),
 ];
 
 pub struct Db {
@@ -52,9 +56,20 @@ impl Db {
 
 fn migrate(conn: &mut Connection) -> AppResult<()> {
     let current = conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? as usize;
-    for (i, sql) in MIGRATIONS.iter().enumerate().skip(current) {
+    for (i, (sql, creates)) in MIGRATIONS.iter().enumerate().skip(current) {
         let tx = conn.transaction()?;
-        tx.execute_batch(sql)?;
+        let exists = match creates {
+            Some((table, column)) => tx
+                .prepare(&format!("PRAGMA table_info({table})"))?
+                .query_map([], |r| r.get::<_, String>(1))?
+                .collect::<Result<Vec<_>, _>>()?
+                .iter()
+                .any(|c| c == column),
+            None => false,
+        };
+        if !exists {
+            tx.execute_batch(sql)?;
+        }
         tx.pragma_update(None, "user_version", (i + 1) as i64)?;
         tx.commit()?;
     }
@@ -83,7 +98,7 @@ mod tests {
         let path = dir.path().join("orbit.db");
         {
             let conn = Connection::open(&path).unwrap();
-            conn.execute_batch(MIGRATIONS[0]).unwrap();
+            conn.execute_batch(MIGRATIONS[0].0).unwrap();
             conn.pragma_update(None, "user_version", 1).unwrap();
             conn.execute_batch(
                 "INSERT INTO games(id,name,norm_name) VALUES(1,'A','a');
@@ -98,6 +113,19 @@ mod tests {
             .query_row("SELECT exe_user FROM sources", [], |r| r.get(0))
             .unwrap();
         assert_eq!(flag, 0);
+    }
+
+    #[test]
+    fn migration_tolerates_column_that_already_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("orbit.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(MIGRATIONS[0].0).unwrap();
+            conn.execute_batch("ALTER TABLE sources ADD COLUMN exe_user INTEGER NOT NULL DEFAULT 0;").unwrap();
+            conn.pragma_update(None, "user_version", 1).unwrap();
+        }
+        assert_eq!(Db::open(&path).unwrap().user_version().unwrap(), 2);
     }
 
     #[test]

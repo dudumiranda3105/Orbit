@@ -4,7 +4,7 @@ use crate::{
     merge::attach,
     sources::{
         epic, folders as scan, gog,
-        steam_api::{SteamApi, SteamPublic, RATE_LIMITED_MSG},
+        steam_api::{is_fatal_sync_error, SteamApi, SteamPublic, RATE_LIMITED_MSG},
         steam_local,
     },
     AppError, AppResult,
@@ -182,7 +182,9 @@ fn sync_games_folder(d: &SyncDeps, root: &Path) -> AppResult<()> {
         }
     }
     let prefix = path(root);
-    mark_missing(&d.db, "folder", &seen, |store| Path::new(store).starts_with(&prefix))
+    // Só as subpastas diretas desta raiz: jogos de uma raiz aninhada pertencem a ela.
+    let root = Path::new(&prefix);
+    mark_missing(&d.db, "folder", &seen, |store| Path::new(store).parent() == Some(root))
 }
 
 fn import_unlock(db: &Db, game: i64, key: &str, at: i64, origin: &str) -> AppResult<()> {
@@ -210,6 +212,18 @@ ON CONFLICT(game_id) DO UPDATE SET minutes=excluded.minutes,observed_at=excluded
         params![game, minutes],
     )?;
     tx.commit()?;
+    Ok(())
+}
+
+/// Grava o tempo local só quando ele supera o que já está guardado (nunca baixa o valor).
+fn keep_playtime(db: &Db, game: i64, local: u32) -> AppResult<()> {
+    let stored: Option<i64> = db
+        .conn()
+        .query_row("SELECT minutes FROM steam_playtime WHERE game_id=?", [game], |r| r.get(0))
+        .ok();
+    if local > 0 && stored.is_none_or(|m| i64::from(local) > m) {
+        playtime(db, game, local)?;
+    }
     Ok(())
 }
 
@@ -279,18 +293,14 @@ async fn sync_public(
             Err(AppError::Api(msg)) if msg == RATE_LIMITED_MSG => {
                 // Grava o que se sabe localmente dos jogos restantes antes de parar.
                 for &(g, a) in &queue[i..] {
-                    if local_of(a) > 0 {
-                        playtime(&d.db, g, local_of(a))?;
-                    }
+                    keep_playtime(&d.db, g, local_of(a))?;
                 }
                 return Err(AppError::Api(msg));
             }
             Err(e) => {
                 // Um jogo com problema não derruba os outros.
                 eprintln!("sincronização pública: jogo {appid} ignorado: {e}");
-                if local_mins > 0 {
-                    playtime(&d.db, game, local_mins)?;
-                }
+                keep_playtime(&d.db, game, local_mins)?;
                 progress(report("steam", i + 1, queue.len()));
                 continue;
             }
@@ -368,32 +378,41 @@ async fn sync_owned(
     }
     progress(report("steam", 0, queue.len()));
     for (i, &(game, appid)) in queue.iter().enumerate() {
-        let schema = api.schema(appid).await?;
-        if !schema.is_empty() {
-            ach::upsert_schema(&d.db, game, &schema)?;
-            let percentages = api.global_percentages(appid).await?;
-            {
-                let mut conn = d.db.conn();
-                let tx = conn.transaction()?;
-                for (key, pct) in percentages {
-                    tx.execute(
-                        "UPDATE achievements SET global_pct=? WHERE game_id=? AND api_name=?",
-                        params![pct, game, key],
-                    )?;
+        let one = async {
+            let schema = api.schema(appid).await?;
+            if !schema.is_empty() {
+                ach::upsert_schema(&d.db, game, &schema)?;
+                let percentages = api.global_percentages(appid).await?;
+                {
+                    let mut conn = d.db.conn();
+                    let tx = conn.transaction()?;
+                    for (key, pct) in percentages {
+                        tx.execute(
+                            "UPDATE achievements SET global_pct=? WHERE game_id=? AND api_name=?",
+                            params![pct, game, key],
+                        )?;
+                    }
+                    tx.commit()?;
                 }
-                tx.commit()?;
-            }
-            for a in api.player_achievements(user, appid).await? {
-                if let Some(at) = a.unlocked_at {
-                    let at = if at > 0 {
-                        at
-                    } else {
-                        d.db.conn()
-                            .query_row("SELECT unixepoch()", [], |row| row.get(0))?
-                    };
-                    import_unlock(&d.db, game, &a.api_name, at, "steam")?;
+                for a in api.player_achievements(user, appid).await? {
+                    if let Some(at) = a.unlocked_at {
+                        let at = if at > 0 {
+                            at
+                        } else {
+                            d.db.conn()
+                                .query_row("SELECT unixepoch()", [], |row| row.get(0))?
+                        };
+                        import_unlock(&d.db, game, &a.api_name, at, "steam")?;
+                    }
                 }
             }
+            AppResult::Ok(())
+        };
+        match one.await {
+            Ok(()) => {}
+            Err(e) if is_fatal_sync_error(&e) => return Err(e),
+            // Um jogo com problema não derruba a biblioteca inteira.
+            Err(e) => eprintln!("sincronização Steam: jogo {appid} ignorado: {e}"),
         }
         progress(report("steam", i + 1, queue.len()));
     }
@@ -686,7 +705,7 @@ mod tests {
         attach(&d.db, NewSource::new("steam", "1", "A"), "A", Some(1)).unwrap();
         attach(&d.db, NewSource::new("steam", "2", "B"), "B", Some(2)).unwrap();
         let err = steam_public_sync(&d, &public, |_| {}).await.unwrap_err();
-        assert!(err.to_string().contains("limitou"), "{err}");
+        assert_eq!(err.to_string(), RATE_LIMITED_MSG);
         assert_eq!(next.calls_async().await, 0);
     }
     #[test]
@@ -729,5 +748,143 @@ mod tests {
         };
         assert!(state("Alfa"));
         assert!(!state("Beta"));
+    }
+
+    fn installed_of(db: &Db, kind: &str, store: &str) -> bool {
+        db.conn()
+            .query_row("SELECT installed FROM sources WHERE kind=?1 AND store_id=?2", [kind, store], |r| r.get(0))
+            .unwrap()
+    }
+    fn stored_playtime(db: &Db, game: i64) -> i64 {
+        db.conn()
+            .query_row("SELECT minutes FROM steam_playtime WHERE game_id=?", [game], |r| r.get(0))
+            .unwrap()
+    }
+    #[tokio::test]
+    async fn owned_sync_skips_a_failing_game_and_continues() {
+        let server = httpmock::MockServer::start_async().await;
+        server
+            .mock_async(|when, then| {
+                when.path("/IPlayerService/GetOwnedGames/v1");
+                then.status(200).body(r#"{"response":{"games":[{"appid":1,"name":"A","playtime_forever":90},{"appid":2,"name":"B","playtime_forever":90}]}}"#);
+            })
+            .await;
+        server
+            .mock_async(|when, then| {
+                when.path("/ISteamUserStats/GetSchemaForGame/v2").query_param("appid", "1");
+                then.status(500);
+            })
+            .await;
+        for (endpoint, body) in [
+            ("/ISteamUserStats/GetSchemaForGame/v2", r#"{"game":{"availableGameStats":{"achievements":[{"name":"X","displayName":"Teste"}]}}}"#),
+            ("/ISteamUserStats/GetGlobalAchievementPercentagesForApp/v2", r#"{"achievementpercentages":{"achievements":[{"name":"X","percent":1.5}]}}"#),
+            ("/ISteamUserStats/GetPlayerAchievements/v1", r#"{"playerstats":{"success":true,"achievements":[{"apiname":"X","achieved":1,"unlocktime":5}]}}"#),
+        ] {
+            server
+                .mock_async(|when, then| {
+                    when.path(endpoint);
+                    then.status(200).body(body);
+                })
+                .await;
+        }
+        let d = SyncDeps {
+            db: Arc::new(Db::open_in_memory().unwrap()),
+            steam: Some(SteamApi::new(&server.base_url(), "key".into())),
+            steam_id: Some("1".into()),
+            paths: StorePaths::default(),
+        };
+        steam_library(&d, |_| {}).await.unwrap();
+        let b = games::list(&d.db, &Default::default()).unwrap().into_iter().find(|g| g.name == "B").unwrap();
+        assert_eq!(ach::for_game(&d.db, b.id).unwrap().len(), 1);
+    }
+    #[tokio::test]
+    async fn public_error_does_not_lower_stored_playtime() {
+        let server = httpmock::MockServer::start_async().await;
+        server
+            .mock_async(|when, then| {
+                when.path(format!("/profiles/{ROOT_ID}/stats/526870/"));
+                then.status(500);
+            })
+            .await;
+        let local = local_playtime_dir(627);
+        let (d, public) = public_deps(&server, Some(local.path().to_path_buf()));
+        let (g, _) = attach(&d.db, NewSource::new("steam", "526870", "S"), "S", Some(526870)).unwrap();
+        playtime(&d.db, g, 630).unwrap();
+        steam_public_sync(&d, &public, |_| {}).await.unwrap();
+        assert_eq!(stored_playtime(&d.db, g), 630);
+        assert_eq!(deltas(&d.db), 0);
+    }
+    #[tokio::test]
+    async fn rate_limit_keeps_local_playtime_of_remaining_games_without_lowering() {
+        let server = httpmock::MockServer::start_async().await;
+        server
+            .mock_async(|when, then| {
+                when.path(format!("/profiles/{ROOT_ID}/stats/1/"));
+                then.status(429);
+            })
+            .await;
+        let local = local_playtime_dir(627);
+        let (d, public) = public_deps(&server, Some(local.path().to_path_buf()));
+        attach(&d.db, NewSource::new("steam", "1", "A"), "A", Some(1)).unwrap();
+        let (b, _) = attach(&d.db, NewSource::new("steam", "526870", "B"), "B", Some(526870)).unwrap();
+        steam_public_sync(&d, &public, |_| {}).await.unwrap_err();
+        assert_eq!(stored_playtime(&d.db, b), 627);
+        playtime(&d.db, b, 630).unwrap();
+        steam_public_sync(&d, &public, |_| {}).await.unwrap_err();
+        assert_eq!(stored_playtime(&d.db, b), 630);
+    }
+    #[test]
+    fn outer_root_does_not_flip_games_of_inner_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outer = tmp.path().join("Jogos");
+        let inner = outer.join("Extra");
+        std::fs::create_dir_all(inner.join("Zeta")).unwrap();
+        let d = SyncDeps {
+            db: Arc::new(Db::open_in_memory().unwrap()),
+            steam: None,
+            steam_id: None,
+            paths: StorePaths::default(),
+        };
+        crate::db::folders::add(&d.db, "games", inner.to_str().unwrap()).unwrap();
+        crate::db::folders::add(&d.db, "games", outer.to_str().unwrap()).unwrap();
+        stores(&d, |_| {}).unwrap();
+        stores(&d, |_| {}).unwrap();
+        assert!(installed_of(&d.db, "folder", &path(&inner.join("Zeta"))));
+    }
+    #[test]
+    fn epic_and_gog_games_that_vanish_become_not_installed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let epic_dir = tmp.path().join("epic");
+        std::fs::create_dir_all(&epic_dir).unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/epic");
+        std::fs::copy(fixture.join("FakeHades.item"), epic_dir.join("FakeHades.item")).unwrap();
+        // entrada que é pasta com extensão .item: não pode derrubar o scan
+        std::fs::create_dir(epic_dir.join("pasta.item")).unwrap();
+        let gog_db = tmp.path().join("galaxy-2.0.db");
+        let conn = rusqlite::Connection::open(&gog_db).unwrap();
+        conn.execute_batch(
+            r#"CREATE TABLE InstalledBaseProducts (productId INTEGER PRIMARY KEY, installationPath TEXT);
+             CREATE TABLE LimitedDetails (productId INTEGER PRIMARY KEY, title TEXT);
+             CREATE TABLE PlayTasks (id INTEGER PRIMARY KEY, productId INTEGER, isPrimary INTEGER);
+             CREATE TABLE PlayTaskLaunchParameters (playTaskId INTEGER, executablePath TEXT);
+             CREATE TABLE GameTimes (productId INTEGER PRIMARY KEY, minutesInGame INTEGER);
+             INSERT INTO InstalledBaseProducts VALUES (1002, 'E:\GOG\Fake Game');
+             INSERT INTO LimitedDetails VALUES (1002, 'Fake Game');"#,
+        )
+        .unwrap();
+        let d = SyncDeps {
+            db: Arc::new(Db::open_in_memory().unwrap()),
+            steam: None,
+            steam_id: None,
+            paths: StorePaths { steam_dir: None, epic_manifests: epic_dir.clone(), gog_db: gog_db.clone() },
+        };
+        stores(&d, |_| {}).unwrap();
+        assert!(installed_of(&d.db, "epic", "fake-app-hades-01"));
+        assert!(installed_of(&d.db, "gog", "1002"));
+        std::fs::remove_file(epic_dir.join("FakeHades.item")).unwrap();
+        conn.execute("DELETE FROM InstalledBaseProducts", []).unwrap();
+        stores(&d, |_| {}).unwrap();
+        assert!(!installed_of(&d.db, "epic", "fake-app-hades-01"));
+        assert!(!installed_of(&d.db, "gog", "1002"));
     }
 }
