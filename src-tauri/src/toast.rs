@@ -21,6 +21,19 @@ pub fn example() -> AchievementView {
         origin: Some("steam".into()),
     }
 }
+/// Aviso único para um lote grande de desbloqueios (`id` -1 marca o aviso agrupado).
+pub fn grouped(game_name: &str, count: usize) -> AchievementView {
+    AchievementView {
+        id: -1,
+        game_name: game_name.into(),
+        name: format!("{count} conquistas desbloqueadas"),
+        api_name: String::new(),
+        origin: None,
+        global_pct: None,
+        unlocked_at: Some(chrono::Utc::now().timestamp()),
+        ..example()
+    }
+}
 fn rarity(a: &AchievementView) -> String {
     if a.origin.as_deref() == Some("emu") {
         return "Emulador, sem estatística global".into();
@@ -59,8 +72,16 @@ pub fn show(app: &AppHandle, ach: &AchievementView, s: &Settings) -> AppResult<(
         if let Err(e) = app
             .notification()
             .builder()
-            .title(format!("Conquista desbloqueada: {}", ach.name))
-            .body(format!("{}, {}", ach.game_name, rarity(ach)))
+            .title(if ach.id == -1 {
+                ach.name.clone()
+            } else {
+                format!("Conquista desbloqueada: {}", ach.name)
+            })
+            .body(if ach.id == -1 {
+                ach.game_name.clone()
+            } else {
+                format!("{}, {}", ach.game_name, rarity(ach))
+            })
             .show()
         {
             eprintln!("Orbit: {e}");
@@ -113,6 +134,13 @@ pub fn show(app: &AppHandle, ach: &AchievementView, s: &Settings) -> AppResult<(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn grouped_notice_names_count_and_game() {
+        let g = grouped("Jogo", 7);
+        assert_eq!(g.name, "7 conquistas desbloqueadas");
+        assert_eq!(g.game_name, "Jogo");
+        assert_eq!(g.id, -1);
+    }
     #[test]
     fn native_rarity() {
         let mut a = example();

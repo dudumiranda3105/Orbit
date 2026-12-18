@@ -65,20 +65,21 @@ fn reveal(app: &AppHandle) {
         let _ = w.set_focus();
     }
 }
-fn unlocked(app: &AppHandle, u: watcher::NewUnlock) -> AppResult<()> {
+fn unlocked(app: &AppHandle, events: Vec<watcher::NewUnlock>) -> AppResult<()> {
     let state = app.state::<Runtime>();
-    let db = &state.db;
-    if let Some(row) = db::achievements::for_game(db, u.game_id)?
-        .into_iter()
-        .find(|a| a.id == u.achievement_id && !a.notified)
-    {
-        let a = commands::view(db, row)?;
-        let _ = app.emit("unlock", &a);
+    let db = state.db.clone();
+    let prefs = commands::prefs(&db)?;
+    watcher::deliver(&db, events, |notice| {
+        let a = match notice {
+            watcher::Notice::One(a) => {
+                let _ = app.emit("unlock", a);
+                a.clone()
+            }
+            watcher::Notice::Group { game_name, count } => toast::grouped(game_name, *count),
+        };
         let _ = app.emit("library-changed", ());
-        toast::show(app, &a, &commands::prefs(db)?)?;
-        db::achievements::mark_notified(db, a.id)?;
-    }
-    Ok(())
+        toast::show(app, &a, &prefs)
+    })
 }
 fn background(handle: AppHandle) {
     let state = handle.state::<Runtime>();
@@ -86,17 +87,17 @@ fn background(handle: AppHandle) {
     tracker::run_tracker(db.clone(), handle.clone());
     tauri::async_runtime::spawn(async move {
         let callback = handle.clone();
-        let setup = commands::watch_paths(&db).and_then(|paths| {
-            watcher::AchievementWatcher::start(db.clone(), paths, move |u| {
-                if let Err(e) = unlocked(&callback, u) {
-                    eprintln!("Orbit: {e}");
-                }
-            })
+        // O observador existe mesmo se alguma pasta falhar, para pastas novas funcionarem depois.
+        let paths = commands::watch_paths(&db).unwrap_or_else(|e| {
+            eprintln!("Orbit: {e}");
+            vec![]
         });
-        match setup {
-            Ok(w) => *handle.state::<Runtime>().watcher.lock().unwrap() = Some(w),
-            Err(e) => eprintln!("Orbit: {e}"),
-        }
+        let w = watcher::AchievementWatcher::start(db.clone(), paths, move |events| {
+            if let Err(e) = unlocked(&callback, events) {
+                eprintln!("Orbit: {e}");
+            }
+        });
+        *handle.state::<Runtime>().watcher.lock().unwrap() = Some(w);
         if let Err(e) = commands::synchronize(handle.clone(), true).await {
             eprintln!("Orbit: {e}");
         }

@@ -91,7 +91,15 @@ fn is_rune_dir(root: &Path, dir: &Path) -> bool {
         .file_name()
         .and_then(|s| s.to_str())
         .is_some_and(|s| s.eq_ignore_ascii_case("RUNE"));
-    root_is_rune || has_rune_ancestor(dir.strip_prefix(root).unwrap_or(dir))
+    if root_is_rune {
+        return true;
+    }
+    let rel = dir.strip_prefix(root).unwrap_or(dir);
+    if rel.as_os_str().is_empty() {
+        // A pasta configurada já é a do appid (ex.: `...\RUNE\1451810`): olha acima dela.
+        return root.parent().is_some_and(has_rune_ancestor);
+    }
+    has_rune_ancestor(rel)
 }
 
 fn has_rune_ancestor(dir: &Path) -> bool {
@@ -198,6 +206,17 @@ mod tests {
         assert_eq!(found.len(), 2, "{found:?}");
         assert!(found.iter().any(|s| s.emulator == Emulator::Goldberg && s.appid == 7940));
         assert!(found.iter().any(|s| s.emulator == Emulator::Codex && s.appid == 7940));
+    }
+
+    #[test]
+    fn rune_is_detected_when_root_is_the_appid_folder_itself() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("RUNE").join("1451810");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("achievements.ini"), "[ACH_A]\nAchieved=1\n").unwrap();
+        let found = discover(&dir);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].emulator, Emulator::Rune);
     }
 
     #[test]
