@@ -3,6 +3,7 @@ mod error;
 mod sources;
 mod artwork;
 mod secrets;
+mod emu;
 
 pub use error::{AppError, AppResult};
 

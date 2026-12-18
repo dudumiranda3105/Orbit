@@ -1,0 +1,16 @@
+[
+  {
+    "name": "ACH_WIN",
+    "displayName": { "english": "Winner", "brazilian": "Vencedor" },
+    "description": "Win the game",
+    "icon": "icons/win.jpg",
+    "icongray": "icons/win_gray.jpg"
+  },
+  {
+    "name": "ACH_LOSE",
+    "displayName": "Loser",
+    "description": { "english": "Lose the game" },
+    "icon": "icons/lose.jpg",
+    "icongray": "icons/lose_gray.jpg"
+  }
+]
