@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -11,11 +11,14 @@ import {
   EyeSlash,
   Key,
   LockSimple,
+  UploadSimple,
   User,
 } from "@phosphor-icons/react";
 import logo from "../assets/logo.png";
 import {
   detectSteam,
+  getProfile,
+  pickImage,
   setSecret,
   setSettings,
   syncNow,
@@ -23,9 +26,12 @@ import {
   type SteamDetection,
   type SyncProgress,
 } from "../lib/api";
+import { background } from "../lib/media";
 import {
   fetchCloudProfile,
+  getStoredSession,
   getSupabaseConfig,
+  saveCloudProfile,
   saveSupabaseConfig,
   setOfflineBypass,
   signInWithPassword,
@@ -46,10 +52,17 @@ const PHASE_TEXT: Record<SyncProgress["phase"], string> = {
 
 export function Auth({ onDone }: { onDone?: () => void }) {
   const navigate = useNavigate();
+  const [params] = useSearchParams();
   const existingCfg = getSupabaseConfig();
-  const [step, setStep] = useState<Step>("auth");
+  const [step, setStep] = useState<Step>(() =>
+    params.get("etapa") === "conectar" ? "connect" : "auth",
+  );
   const [mode, setMode] = useState<Mode>("login");
-  const [username, setUsername] = useState("");
+  const [username, setUsername] = useState(
+    () => getStoredSession()?.user.username || "",
+  );
+  const [onbAvatar, setOnbAvatar] = useState<string | null>(null);
+  const [onbBio, setOnbBio] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
@@ -81,6 +94,14 @@ export function Auth({ onDone }: { onDone?: () => void }) {
     void detectSteam()
       .then((info) => {
         if (active && info) setSteamInfo(info);
+      })
+      .catch(() => {});
+    void getProfile()
+      .then((p) => {
+        if (!active || !p) return;
+        if (!username && p.name && p.name !== "Jogador") setUsername(p.name);
+        if (p.avatar) setOnbAvatar(p.avatar);
+        if (p.bio) setOnbBio(p.bio);
       })
       .catch(() => {});
     return () => {
@@ -217,12 +238,37 @@ export function Auth({ onDone }: { onDone?: () => void }) {
     }
   }
 
+  async function chooseOnbAvatar() {
+    try {
+      const path = await pickImage("avatar");
+      if (path) setOnbAvatar(path);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
   async function handleConnectSteam() {
+    setError("");
+    const cleanName = username.trim();
+    if (cleanName || onbAvatar || onbBio.trim()) {
+      try {
+        await updateProfile({
+          ...(cleanName ? { name: cleanName } : {}),
+          ...(onbAvatar ? { avatar: onbAvatar } : {}),
+          ...(onbBio.trim() ? { bio: onbBio.trim() } : {}),
+        });
+        await saveCloudProfile({
+          ...(cleanName ? { username: cleanName } : {}),
+          ...(onbBio.trim() ? { bio: onbBio.trim() } : {}),
+        });
+      } catch {
+        // best-effort
+      }
+    }
     if (!steamSelected) {
       finish("/");
       return;
     }
-    setError("");
     setStep("syncing");
     setSyncProg({ phase: "stores", done: 0, total: 0, error: null });
     try {
@@ -463,11 +509,47 @@ export function Auth({ onDone }: { onDone?: () => void }) {
 
         {step === "connect" && (
           <div className="auth-card card connect-card">
-            <h2>Conectar plataformas</h2>
+            <h2>Configuração inicial</h2>
             <p className="connect-sub">
-              Selecione o que deseja sincronizar com sua conta. Por enquanto
-              suportamos a Steam automaticamente.
+              Personalize seu perfil e conecte sua biblioteca Steam.
             </p>
+
+            <div className="onb-profile">
+              <div className="av onb-av" style={background(onbAvatar)}>
+                {!onbAvatar && (username[0] || "O")}
+              </div>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div className="field">
+                  <label htmlFor="onb-name">Nome no perfil</label>
+                  <input
+                    id="onb-name"
+                    placeholder="Ex.: iSoft"
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                  />
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn soft sm"
+                onClick={() => void chooseOnbAvatar()}
+              >
+                <UploadSimple size={16} />
+                Foto
+              </button>
+            </div>
+
+            <div className="field" style={{ marginBottom: 18 }}>
+              <label htmlFor="onb-bio">Bio (opcional)</label>
+              <input
+                id="onb-bio"
+                placeholder="Ex.: Caçador de conquistas no PC"
+                value={onbBio}
+                onChange={(e) => setOnbBio(e.target.value)}
+              />
+            </div>
+
+            <div className="lbl">Conectar plataformas</div>
 
             <button
               type="button"

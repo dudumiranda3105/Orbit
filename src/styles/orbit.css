@@ -1379,6 +1379,26 @@ fieldset {
 .phead .btn {
   margin-bottom: 10px;
 }
+.phead-actions,
+.opt-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.onb-profile {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.onb-av {
+  width: 52px;
+  height: 52px;
+  border-radius: 14px;
+  font-size: 20px;
+  flex: none;
+}
 .ptabs {
   display: flex;
   gap: 28px;

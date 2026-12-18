@@ -440,26 +440,35 @@ export function Settings() {
                     : "Entre ou crie uma conta na nuvem pelo Supabase."}
                 </span>
               </div>
-              {cloudSession ? (
+              <div className="opt-actions">
                 <button
                   type="button"
                   className="btn soft sm"
-                  onClick={() => {
-                    void signOutCloud().then(() => navigate("/entrar"));
-                  }}
+                  onClick={() => navigate("/entrar?etapa=conectar")}
                 >
-                  <SignOut size={15} />
-                  Sair da conta
+                  Testar configuração inicial
                 </button>
-              ) : (
-                <button
-                  type="button"
-                  className="btn acc sm"
-                  onClick={() => navigate("/entrar")}
-                >
-                  Entrar ou criar conta
-                </button>
-              )}
+                {cloudSession ? (
+                  <button
+                    type="button"
+                    className="btn soft sm"
+                    onClick={() => {
+                      void signOutCloud().then(() => navigate("/entrar"));
+                    }}
+                  >
+                    <SignOut size={16} />
+                    Sair da conta
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn acc sm"
+                    onClick={() => navigate("/entrar")}
+                  >
+                    Entrar ou criar conta
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="opt">

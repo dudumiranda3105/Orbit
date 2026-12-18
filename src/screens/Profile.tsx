@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Clock,
@@ -15,9 +15,11 @@ import {
   Monitor,
   Mouse,
   PencilSimple,
+  SignOut,
   Storefront,
   Trophy,
 } from "@phosphor-icons/react";
+import { signOut } from "../lib/supabase";
 import {
   getProfile,
   getStats,
@@ -87,6 +89,7 @@ const ORIGIN_WEIGHTS = [100, 70, 50, 35, 22];
 
 export function Profile() {
   const client = useQueryClient();
+  const navigate = useNavigate();
   const [tab, setTab] = useState<ProfileTab>("perfil");
   const [editing, setEditing] = useState(false);
 
@@ -233,14 +236,26 @@ export function Profile() {
               <span>Horas</span>
             </div>
           </div>
-          <button
-            type="button"
-            className="btn soft sm"
-            onClick={() => setEditing(true)}
-          >
-            <PencilSimple />
-            Editar perfil
-          </button>
+          <div className="phead-actions">
+            <button
+              type="button"
+              className="btn soft sm"
+              onClick={() => setEditing(true)}
+            >
+              <PencilSimple size={16} />
+              Editar perfil
+            </button>
+            <button
+              type="button"
+              className="btn soft sm"
+              onClick={() => {
+                void signOut().then(() => navigate("/entrar"));
+              }}
+            >
+              <SignOut size={16} />
+              Sair da conta
+            </button>
+          </div>
         </div>
 
         <div className="ptabs" role="tablist">
