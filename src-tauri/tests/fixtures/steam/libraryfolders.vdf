@@ -1,0 +1,21 @@
+"libraryfolders"
+{
+	"0"
+	{
+		"path"		"__LIBRARY_1__"
+		"label"		""
+		"apps"
+		{
+			"526870"		"0"
+		}
+	}
+	"1"
+	{
+		"path"		"__LIBRARY_2__"
+		"label"		""
+		"apps"
+		{
+			"730"		"0"
+		}
+	}
+}
