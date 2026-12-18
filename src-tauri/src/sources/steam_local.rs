@@ -57,7 +57,12 @@ pub fn find_steam_dir() -> Option<PathBuf> {
 /// Jogos instalados em todas as bibliotecas listadas em `steamapps/libraryfolders.vdf`.
 /// Biblioteca que não existe mais e manifesto que não lê são pulados.
 pub fn installed_games(steam_dir: &Path) -> AppResult<Vec<InstalledSteamGame>> {
-    let vdf = std::fs::read_to_string(steam_dir.join("steamapps").join("libraryfolders.vdf"))?;
+    let vdf = match std::fs::read_to_string(steam_dir.join("steamapps").join("libraryfolders.vdf")) {
+        Ok(text) => text,
+        // Steam recém-instalada, nunca aberta: ainda não há bibliotecas.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
     let mut games = Vec::new();
 
     for library in library_paths(&vdf)? {
@@ -65,8 +70,10 @@ pub fn installed_games(steam_dir: &Path) -> AppResult<Vec<InstalledSteamGame>> {
         if !steamapps.is_dir() {
             continue;
         }
-        for entry in std::fs::read_dir(&steamapps)? {
-            let path = entry?.path();
+        let Ok(entries) = std::fs::read_dir(&steamapps) else { continue };
+        for entry in entries {
+            let Ok(entry) = entry else { continue };
+            let path = entry.path();
             let is_manifest = path
                 .file_name()
                 .and_then(|name| name.to_str())
@@ -217,6 +224,8 @@ pub fn list_users(steam_dir: &Path) -> Vec<LocalSteamUser> {
 }
 
 /// Detecta o usuário local principal/mais recente da Steam a partir de `loginusers.vdf`.
+/// O app usa `list_users`; esta função só serve de referência nos testes.
+#[cfg(test)]
 pub fn detect_user(steam_dir: &Path) -> Option<LocalSteamUser> {
     list_users(steam_dir).into_iter().next()
 }
@@ -389,6 +398,15 @@ mod tests {
         assert!(games[0]
             .install_dir
             .ends_with(Path::new("steamapps").join("common").join("Satisfactory")));
+    }
+
+    #[test]
+    fn missing_libraryfolders_means_no_games() {
+        let tmp = tempfile::tempdir().unwrap();
+        let steam_dir = tmp.path().join("Steam");
+        fs::create_dir_all(steam_dir.join("steamapps")).unwrap();
+
+        assert!(installed_games(&steam_dir).unwrap().is_empty());
     }
 
     #[test]

@@ -1,5 +1,4 @@
 //! Leitor do `achievements.ini` do CODEX e do RUNE (mesmo formato).
-#![allow(dead_code)]
 
 use std::path::Path;
 

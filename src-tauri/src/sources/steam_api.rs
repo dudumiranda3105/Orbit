@@ -39,6 +39,14 @@ const MIN_GAP: Duration = Duration::from_millis(250);
 const TIMEOUT: Duration = Duration::from_secs(20);
 const KEY_MSG: &str = "chave da Steam recusada";
 const PRIVATE_MSG: &str = "perfil ou detalhes de jogos privados na Steam";
+/// Mensagem do erro HTTP 429; o sync usa esta constante para saber que deve parar o loop.
+pub const RATE_LIMITED_MSG: &str =
+    "a Steam limitou as requisições; a sincronização parou e continua na próxima vez";
+/// Erros que valem para a conta inteira (limite, chave recusada, perfil privado): o sync para.
+/// Qualquer outro erro é de um jogo só e o sync segue para o próximo.
+pub fn is_fatal_sync_error(e: &AppError) -> bool {
+    matches!(e, AppError::Api(m) if m == RATE_LIMITED_MSG || m == KEY_MSG || m == PRIVATE_MSG)
+}
 const NOT_FOUND_MSG: &str = "perfil Steam não encontrado";
 
 pub struct SteamApi {
@@ -313,7 +321,7 @@ fn ensure_ok(status: reqwest::StatusCode, body: &str) -> AppResult<()> {
             Err(AppError::Api(KEY_MSG.into()))
         }
     } else if status.as_u16() == 429 {
-        Err(AppError::Api("a Steam limitou as requisições, tente de novo em instantes".into()))
+        Err(AppError::Api(RATE_LIMITED_MSG.into()))
     } else {
         Err(AppError::Api(format!("a Steam respondeu com erro HTTP {}", status.as_u16())))
     }
@@ -431,7 +439,7 @@ impl SteamPublic {
         if is_steam_id(&vanity) {
             return Ok(vanity);
         }
-        if vanity.is_empty() || vanity.contains('/') {
+        if vanity.is_empty() || !vanity.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.')) {
             return Err(not_found());
         }
         let url = format!("{}/id/{vanity}/?xml=1", self.community_base);
@@ -471,9 +479,7 @@ impl SteamPublic {
             return Ok(PublicGameStats::default());
         }
         if status.as_u16() == 429 {
-            return Err(AppError::Api(
-                "a Steam limitou as requisições, tente de novo em instantes".into(),
-            ));
+            return Err(AppError::Api(RATE_LIMITED_MSG.into()));
         }
         if !status.is_success() {
             return Err(AppError::Api(format!(
@@ -756,6 +762,21 @@ mod tests {
         // Nome inexistente
         let err = api.resolve_steam_id("naoexiste").await.unwrap_err();
         assert!(err.to_string().contains("perfil Steam não encontrado"));
+    }
+
+    #[tokio::test]
+    async fn public_vanity_with_query_characters_is_rejected_without_a_request() {
+        let server = MockServer::start_async().await;
+        let hit = server
+            .mock_async(|when, then| {
+                when.path("/id/a");
+                then.status(200).body("<profile><steamID64>76561198000000009</steamID64></profile>");
+            })
+            .await;
+        let public = SteamPublic::new(&server.base_url(), &server.base_url());
+        let err = public.resolve_steam_id("a?x=1").await.unwrap_err();
+        assert!(err.to_string().contains("perfil Steam não encontrado"));
+        assert_eq!(hit.calls_async().await, 0);
     }
 
     #[tokio::test]

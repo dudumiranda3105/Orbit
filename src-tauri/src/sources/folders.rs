@@ -31,7 +31,8 @@ pub fn scan_games_folder(root: &Path) -> AppResult<Vec<FolderGame>> {
             continue;
         }
         let dir = entry.path();
-        if dir.file_name().and_then(OsStr::to_str).is_none() {
+        let Some(name) = dir.file_name().and_then(OsStr::to_str) else { continue };
+        if name.starts_with('$') || name.eq_ignore_ascii_case("System Volume Information") {
             continue;
         }
         games.push(FolderGame {
@@ -249,6 +250,19 @@ mod tests {
     #[test]
     fn suggest_name_falls_back_to_folder_name_when_empty() {
         assert_eq!(suggest_name(Path::new("D:/Jogos/[GOG]")), "[GOG]");
+    }
+
+    #[test]
+    fn scan_skips_windows_system_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_file(&tmp.path().join("Alfa").join("a.exe"), 10);
+        fs::create_dir_all(tmp.path().join("$RECYCLE.BIN")).unwrap();
+        fs::create_dir_all(tmp.path().join("System Volume Information")).unwrap();
+
+        let games = scan_games_folder(tmp.path()).unwrap();
+
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].dir, tmp.path().join("Alfa"));
     }
 
     #[test]
