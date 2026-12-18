@@ -201,7 +201,17 @@ pub fn run_tracker(db: Arc<Db>, app: tauri::AppHandle) -> tauri::async_runtime::
                 .values()
                 .filter_map(|p| p.exe().map(PathBuf::from))
                 .collect();
-            for event in tracker.tick(chrono::Utc::now().timestamp(), &paths) {
+            let events = tracker.tick(chrono::Utc::now().timestamp(), &paths);
+            use tauri::Manager;
+            *app.state::<crate::commands::Runtime>()
+                .playing
+                .lock()
+                .unwrap() = tracker
+                .active
+                .iter()
+                .map(|(&id, a)| (id, a.source))
+                .collect();
+            for event in events {
                 let name = match event {
                     TrackerEvent::Started { .. } => "game-started",
                     TrackerEvent::Ended {

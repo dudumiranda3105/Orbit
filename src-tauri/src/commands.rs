@@ -1,0 +1,818 @@
+use crate::{
+    artwork,
+    db::{
+        achievements::{self, AchRow},
+        folders, games, profile, settings, Db,
+    },
+    emu, merge,
+    secrets::{self, SecretKey},
+    sources::{epic, folders as scan, gog, steam_api::SteamApi, steam_local},
+    stats,
+    sync::{self, StorePaths, SyncDeps},
+    toast, tracker,
+    watcher::AchievementWatcher,
+    AppError, AppResult,
+};
+use chrono::{Datelike, Duration, Local, NaiveDate};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    path::Path,
+    sync::{Arc, Mutex},
+};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_dialog::DialogExt;
+pub struct Runtime {
+    pub db: Arc<Db>,
+    pub watcher: Mutex<Option<AchievementWatcher>>,
+    /// Pares (jogo, origem) para distinguir instalações diferentes do mesmo jogo.
+    pub playing: Mutex<Vec<(i64, i64)>>,
+    pub syncing: tokio::sync::Mutex<()>,
+}
+type App<'a> = State<'a, Runtime>;
+fn err(e: impl std::fmt::Display) -> AppError {
+    AppError::Parse(e.to_string())
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Settings {
+    pub theme: String,
+    pub accent: String,
+    pub start_screen: String,
+    pub notify_card: bool,
+    pub notify_windows: bool,
+    pub notify_sound: bool,
+    pub notify_position: String,
+    pub autostart: bool,
+    pub steam_id: Option<String>,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: "dark".into(),
+            accent: "#8b5cf6".into(),
+            start_screen: "home".into(),
+            notify_card: true,
+            notify_windows: true,
+            notify_sound: true,
+            notify_position: "bottom-right".into(),
+            autostart: true,
+            steam_id: None,
+        }
+    }
+}
+pub fn prefs(db: &Db) -> AppResult<Settings> {
+    Ok(settings::get(db, "settings")?.unwrap_or_default())
+}
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AchievementView {
+    pub id: i64,
+    pub game_id: i64,
+    pub game_name: String,
+    pub api_name: String,
+    pub name: String,
+    pub description: String,
+    pub icon: Option<String>,
+    pub icon_gray: Option<String>,
+    pub global_pct: Option<f64>,
+    pub unlocked_at: Option<i64>,
+    pub origin: Option<String>,
+}
+pub fn view(db: &Db, a: AchRow) -> AppResult<AchievementView> {
+    Ok(AchievementView {
+        id: a.id,
+        game_id: a.game_id,
+        game_name: games::get(db, a.game_id)?.name,
+        api_name: a.api_name,
+        name: a.name,
+        description: a.description,
+        icon: a.icon,
+        icon_gray: a.icon_gray,
+        global_pct: if a.origin.as_deref() == Some("emu") {
+            None
+        } else {
+            a.global_pct
+        },
+        unlocked_at: a.unlocked_at,
+        origin: a.origin,
+    })
+}
+fn views(db: &Db, items: Vec<AchRow>) -> AppResult<Vec<AchievementView>> {
+    items.into_iter().map(|a| view(db, a)).collect()
+}
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Filter {
+    source: Option<String>,
+    installed_only: bool,
+    include_hidden: bool,
+    sort: String,
+}
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct GameCard {
+    id: i64,
+    name: String,
+    cover: Option<String>,
+    sources: Vec<String>,
+    installed: bool,
+    minutes: i64,
+    unlocked: i64,
+    total: i64,
+    complete: bool,
+    last_played: Option<i64>,
+}
+fn card(db: &Db, g: &games::GameRow) -> AppResult<GameCard> {
+    let mut sources = games::sources_of(db, g.id)?;
+    let installed = sources.iter().any(|s| s.installed && s.kind != "emu");
+    sources.sort_by(|a, b| a.kind.cmp(&b.kind));
+    sources.dedup_by(|a, b| a.kind == b.kind);
+    let (total, unlocked, mut last_played): (i64, i64, Option<i64>) = db.conn().query_row(
+        "SELECT count(a.id), count(u.achievement_id),
+          (SELECT max(ended_at) FROM sessions WHERE game_id=?1)
+         FROM achievements a LEFT JOIN unlocks u ON a.id=u.achievement_id WHERE a.game_id=?1",
+        [g.id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    if let Some(steam) = sources.iter().find(|s| s.kind == "steam") {
+        let key = format!("steamLastPlayed:{}", steam.store_id);
+        last_played = last_played.max(settings::get(db, &key)?);
+    }
+    Ok(GameCard {
+        id: g.id,
+        name: g.name.clone(),
+        cover: g
+            .cover
+            .clone()
+            .or_else(|| g.steam_appid.map(|id| artwork::steam_art(id as u32).cover)),
+        sources: sources.into_iter().map(|s| s.kind).collect(),
+        installed,
+        minutes: games::minutes(db, g.id)?,
+        total,
+        unlocked,
+        complete: total > 0 && unlocked == total,
+        last_played,
+    })
+}
+fn cards(db: &Db, f: Filter) -> AppResult<Vec<GameCard>> {
+    let mut list = vec![];
+    for g in games::list(
+        db,
+        &games::GameFilter {
+            include_hidden: f.include_hidden,
+            ..Default::default()
+        },
+    )? {
+        let c = card(db, &g)?;
+        if (!f.installed_only || c.installed)
+            && f.source.as_ref().is_none_or(|s| c.sources.contains(s))
+        {
+            list.push(c);
+        }
+    }
+    use std::cmp::Reverse;
+    match f.sort.as_str() {
+        "name" => list.sort_by_cached_key(|g| g.name.to_lowercase()),
+        "hours" => list.sort_by_key(|g| Reverse(g.minutes)),
+        "completion" => list.sort_by_key(|g| Reverse(g.unlocked * 10000 / g.total.max(1))),
+        _ => list.sort_by_key(|g| Reverse((g.last_played, g.minutes))),
+    }
+    Ok(list)
+}
+fn detail(db: &Db, id: i64) -> AppResult<Value> {
+    let g = games::get(db, id)?;
+    let c = card(db, &g)?;
+    let list = games::sources_of(db, id)?;
+    let art = g.steam_appid.map(|id| artwork::steam_art(id as u32));
+    let first: Option<i64> = db.conn().query_row(
+        "SELECT min(started_at) FROM sessions WHERE game_id=?",
+        [id],
+        |r| r.get(0),
+    )?;
+    let achievements = views(db, achievements::for_game(db, id)?)?;
+    let rarest = achievements
+        .iter()
+        .filter(|a| a.unlocked_at.is_some() && a.global_pct.is_some())
+        .min_by(|a, b| {
+            a.global_pct
+                .partial_cmp(&b.global_pct)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+    let mut v = json!(c);
+    let fields = json!({
+        "hero": g.hero.or_else(|| art.as_ref().map(|a| a.hero.clone())),
+        "logo": g.logo.or_else(|| art.map(|a| a.logo)),
+        "finished": g.finished, "rating": g.rating, "favoriteRank": g.favorite_rank,
+        "hidden": g.hidden, "firstPlayed": first,
+        "folder": list.iter().find_map(|s| s.install_dir.as_ref()),
+        "rarest": rarest, "achievements": achievements,
+        "sourceList": list.iter().map(|s| json!({
+            "id": s.id, "kind": s.kind, "storeId": s.store_id,
+            "installDir": s.install_dir, "exePath": s.exe_path
+        })).collect::<Vec<_>>(),
+        "epicNotice": c.sources.iter().any(|s| s == "epic") && achievements.is_empty()
+    });
+    v.as_object_mut()
+        .unwrap()
+        .extend(fields.as_object().unwrap().clone());
+    Ok(v)
+}
+fn home_data(db: &Db) -> AppResult<Value> {
+    let today = Local::now().date_naive();
+    let mut list = cards(db, Filter::default())?;
+    let hero = list.first().map(|g| detail(db, g.id)).transpose()?;
+    list.retain(|g| g.minutes > 0 || g.last_played.is_some());
+    list.truncate(12);
+    let p = profile::get(db)?;
+    let t = stats::totals(db)?;
+    Ok(json!({
+        "hero": hero, "continueList": list,
+        "card": {
+            "name": p.name, "avatar": p.avatar,
+            "yearMinutes": stats::year_minutes(db, today.year())?,
+            "achievements": t.achievements, "complete": t.complete,
+            "activity": stats::activity(db, today - Duration::days(139), today)?
+        },
+        "recent": views(db, achievements::recent(db, 10, None)?)?
+    }))
+}
+#[tauri::command]
+pub fn home(state: App) -> AppResult<Value> {
+    home_data(&state.db)
+}
+#[tauri::command]
+pub fn list_games(state: App, filter: Filter) -> AppResult<Vec<GameCard>> {
+    cards(&state.db, filter)
+}
+#[tauri::command]
+pub fn get_game(state: App, id: i64) -> AppResult<Value> {
+    detail(&state.db, id)
+}
+fn field<T: serde::de::DeserializeOwned>(patch: &Value, key: &str) -> AppResult<Option<T>> {
+    patch
+        .get(key)
+        .map(|v| serde_json::from_value(v.clone()).map_err(err))
+        .transpose()
+}
+#[tauri::command]
+pub fn update_game(state: App, id: i64, patch: Value) -> AppResult<()> {
+    games::update(
+        &state.db,
+        id,
+        &games::GamePatch {
+            name: field(&patch, "name")?,
+            steam_appid: field(&patch, "steamAppid")?,
+            cover: field(&patch, "cover")?,
+            hero: field(&patch, "hero")?,
+            logo: field(&patch, "logo")?,
+            hidden: field(&patch, "hidden")?,
+            finished: field(&patch, "finished")?,
+            rating: field(&patch, "rating")?,
+            favorite_rank: field(&patch, "favoriteRank")?,
+        },
+    )
+}
+#[tauri::command]
+pub fn split_source(state: App, source_id: i64) -> AppResult<i64> {
+    merge::split(&state.db, source_id)
+}
+#[tauri::command]
+pub fn launch_game(state: App, id: i64) -> AppResult<()> {
+    tracker::launch(&state.db, id)
+}
+#[tauri::command]
+pub fn install_game(state: App, id: i64) -> AppResult<()> {
+    tracker::install(&state.db, id)
+}
+#[tauri::command]
+pub fn recent_unlocks(
+    state: App,
+    limit: i64,
+    origin: Option<String>,
+) -> AppResult<Vec<AchievementView>> {
+    views(
+        &state.db,
+        achievements::recent(&state.db, limit, origin.as_deref())?,
+    )
+}
+#[tauri::command]
+pub fn unlock_timeline(state: App, origin: Option<String>) -> AppResult<Vec<AchievementView>> {
+    recent_unlocks(state, -1, origin)
+}
+async fn seed_profile(db: &Db, api: &SteamApi, id: &str) -> AppResult<()> {
+    let p = profile::get(db)?;
+    if (p.name.trim().is_empty() || p.name == "Jogador")
+        && !settings::get::<bool>(db, "profileEdited")?.unwrap_or(false)
+    {
+        let summary = api.player_summary(id).await?;
+        if !settings::get::<bool>(db, "profileEdited")?.unwrap_or(false) {
+            profile::update(
+                db,
+                &profile::ProfilePatch {
+                    name: Some(summary.name),
+                    avatar: p.avatar.is_none().then_some(Some(summary.avatar_url)),
+                    ..Default::default()
+                },
+            )?;
+        }
+    }
+    Ok(())
+}
+#[tauri::command]
+pub fn get_profile(state: App) -> AppResult<Value> {
+    let db = &state.db;
+    let today = Local::now().date_naive();
+    let p = profile::get(db)?;
+    let list = cards(db, Filter::default())?;
+    let mut fav = vec![];
+    let mut recent = vec![];
+    let mut accounts = vec![];
+    for c in &list {
+        for s in &c.sources {
+            if !accounts.contains(s) {
+                accounts.push(s.clone());
+            }
+        }
+        let g = games::get(db, c.id)?;
+        if let Some(rank) = g.favorite_rank {
+            fav.push((rank, c));
+        }
+        if recent.len() < 6 && (c.minutes > 0 || c.last_played.is_some()) {
+            let mut item = json!(c);
+            item["rating"] = json!(g.rating);
+            recent.push(item);
+        }
+    }
+    fav.sort_by_key(|f| f.0);
+    let active = state.playing.lock().unwrap().clone();
+    let h = stats::highlights(db)?;
+    let (played,finished):(i64,i64)=db.conn().query_row("SELECT count(*),coalesce(sum(finished),0) FROM games WHERE hidden=0 AND id IN (SELECT game_id FROM sessions WHERE strftime('%Y',ended_at,'unixepoch','localtime')=?1 UNION SELECT game_id FROM steam_deltas WHERE substr(day,1,4)=?1)",[today.year().to_string()],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    Ok(json!({
+        "name": p.name, "avatar": p.avatar, "banner": p.banner, "bio": p.bio,
+        "accounts": accounts, "counts": stats::totals(db)?,
+        "favorites": fav.into_iter().map(|f| f.1).collect::<Vec<_>>(),
+        "recent": recent, "trophies": views(db, stats::rarest_unlocked(db, 6)?)?,
+        "playingNow": list.iter().find(|g| active.iter().any(|(id, _)| *id == g.id)),
+        "year": {
+            "games": played, "finished": finished,
+            "minutes": stats::year_minutes(db, today.year())?
+        },
+        "highlights": {
+            "topSource": h.top_source, "avgMinutesPerGame": h.avg_minutes_per_game,
+            "completePct": h.complete_pct, "completeCount": h.complete_count,
+            "rarest": h.rarest.map(|a| view(db, a)).transpose()?
+        },
+        "setup": p.setup, "activity90": stats::activity(db, today - Duration::days(89), today)?
+    }))
+}
+#[tauri::command]
+pub fn update_profile(state: App, patch: Value) -> AppResult<()> {
+    let db = &state.db;
+    profile::update(
+        db,
+        &profile::ProfilePatch {
+            name: field(&patch, "name")?,
+            avatar: field(&patch, "avatar")?,
+            banner: field(&patch, "banner")?,
+            bio: field(&patch, "bio")?,
+        },
+    )?;
+    if patch.get("name").is_some() {
+        settings::set(db, "profileEdited", &true)?;
+    }
+    Ok(())
+}
+#[tauri::command]
+pub fn set_setup(state: App, items: Vec<profile::SetupItem>) -> AppResult<()> {
+    profile::set_setup(&state.db, &items)
+}
+#[tauri::command]
+pub fn get_stats(state: App) -> AppResult<Value> {
+    let db = &state.db;
+    let year = Local::now().year();
+    let mut v = json!(stats::totals(db)?);
+    v["avgCompletion"] = json!(stats::avg_completion(db)?);
+    v["activityYear"] = json!(stats::activity(
+        db,
+        NaiveDate::from_ymd_opt(year, 1, 1).unwrap(),
+        NaiveDate::from_ymd_opt(year, 12, 31).unwrap()
+    )?);
+    let mut played = vec![];
+    for (id, minutes) in stats::most_played(db, 10)? {
+        played.push(json!({"game":card(db,&games::get(db,id)?)?,"minutes":minutes}));
+    }
+    v["mostPlayed"] = json!(played);
+    v["rarest"] = json!(views(db, stats::rarest_unlocked(db, 10)?)?);
+    v["bySource"] = json!(stats::unlocks_by_origin(db)?
+        .into_iter()
+        .map(|(origin, count)| json!({"origin":origin,"count":count}))
+        .collect::<Vec<_>>());
+    Ok(v)
+}
+#[tauri::command]
+pub fn get_settings(state: App) -> AppResult<Settings> {
+    prefs(&state.db)
+}
+pub fn autostart(app: &AppHandle, enabled: bool) -> AppResult<()> {
+    use tauri_plugin_autostart::ManagerExt;
+    let manager = app.autolaunch();
+    if enabled != manager.is_enabled().map_err(err)? {
+        if enabled {
+            manager.enable()
+        } else {
+            manager.disable()
+        }
+        .map_err(err)?;
+    }
+    Ok(())
+}
+#[tauri::command]
+pub async fn set_settings(app: AppHandle, state: App<'_>, patch: Value) -> AppResult<()> {
+    let old = prefs(&state.db)?;
+    let mut v = json!(old);
+    v.as_object_mut().unwrap().extend(
+        patch
+            .as_object()
+            .ok_or_else(|| err("Configuração inválida"))?
+            .clone(),
+    );
+    let mut s: Settings = serde_json::from_value(v).map_err(err)?;
+    if !matches!(s.theme.as_str(), "dark" | "light" | "system")
+        || !matches!(
+            s.notify_position.as_str(),
+            "top-right" | "bottom-left" | "bottom-right"
+        )
+        || !matches!(s.start_screen.as_str(), "home" | "library")
+        || s.accent.len() != 7
+        || !s.accent.starts_with('#')
+        || !s.accent[1..].bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(err("Configuração inválida"));
+    }
+    if s.steam_id != old.steam_id {
+        if let Some(id) = s.steam_id.as_deref() {
+            s.steam_id = if id.trim().is_empty() {
+                None
+            } else if id.bytes().all(|b| b.is_ascii_digit()) {
+                Some(id.into())
+            } else {
+                Some(
+                    steam()?
+                        .ok_or_else(|| err("Informe a chave da Steam"))?
+                        .resolve_steam_id(id)
+                        .await?,
+                )
+            };
+        }
+    }
+    if old.autostart != s.autostart {
+        autostart(&app, s.autostart)?;
+    }
+    settings::set(&state.db, "settings", &s)
+}
+fn steam() -> AppResult<Option<SteamApi>> {
+    Ok(secrets::get(SecretKey::SteamApiKey)?
+        .map(|key| SteamApi::new("https://api.steampowered.com", key)))
+}
+#[tauri::command]
+pub fn set_secret(key: String, value: String) -> AppResult<()> {
+    let key = match key.as_str() {
+        "steamApiKey" => SecretKey::SteamApiKey,
+        "steamGridDbKey" => SecretKey::SteamGridDbKey,
+        _ => return Err(err("Credencial inválida")),
+    };
+    if value.trim().is_empty() {
+        secrets::delete(key)
+    } else {
+        secrets::set(key, value.trim())
+    }
+}
+fn steam_status(key: bool, user: Option<&str>, count: i64) -> Value {
+    let (state, detail) = if !key {
+        ("missing_key", "Informe a chave da Steam")
+    } else if user.is_none() {
+        ("not_found", "Informe o perfil da Steam")
+    } else {
+        ("connected", "Steam conectada")
+    };
+    json!({"kind":"steam","state":state,"detail":detail,"count":count})
+}
+#[tauri::command]
+pub fn account_status(state: App) -> AppResult<Vec<Value>> {
+    let db = &state.db;
+    let count =
+        db.conn()
+            .query_row("SELECT count(*) FROM sources WHERE kind='steam'", [], |r| {
+                r.get(0)
+            })?;
+    let mut list = vec![steam_status(
+        steam()?.is_some(),
+        prefs(db)?.steam_id.as_deref(),
+        count,
+    )];
+    for (kind, path) in [
+        ("epic", epic::DEFAULT_MANIFESTS_DIR),
+        ("gog", gog::DEFAULT_DB_PATH),
+    ] {
+        let path = Path::new(path);
+        let status = if path.exists() {
+            let result = if kind == "epic" {
+                epic::installed_games(path).map(|g| g.len())
+            } else {
+                gog::installed_games(path).map(|g| g.len())
+            };
+            match result {
+                Ok(n) => {
+                    json!({"kind":kind,"state":"found","detail":format!("{n} jogos"),"count":n})
+                }
+                Err(e) => json!({"kind":kind,"state":"error","detail":e.to_string(),"count":null}),
+            }
+        } else {
+            json!({"kind":kind,"state":"not_found","detail":"Não encontrado neste PC","count":null})
+        };
+        list.push(status);
+    }
+    let grid = secrets::get(SecretKey::SteamGridDbKey)?.is_some();
+    list.push(json!({"kind":"steamgriddb","state":if grid{"connected"}else{"missing_key"},"detail":if grid{"Chave configurada"}else{"Informe a chave do SteamGridDB"},"count":null}));
+    Ok(list)
+}
+pub fn watch_paths(db: &Db) -> AppResult<Vec<std::path::PathBuf>> {
+    Ok(folders::list(db, "achievements")?
+        .into_iter()
+        .filter(|f| f.enabled && Path::new(&f.path).is_dir())
+        .map(|f| f.path.into())
+        .collect())
+}
+fn reload(state: &Runtime) -> AppResult<()> {
+    if let Some(w) = state.watcher.lock().unwrap().as_mut() {
+        w.set_folders(watch_paths(&state.db)?)?;
+    }
+    Ok(())
+}
+#[tauri::command]
+pub fn list_folders(state: App) -> AppResult<Vec<Value>> {
+    let mut list = vec![];
+    for kind in ["games", "achievements"] {
+        for f in folders::list(&state.db, kind)? {
+            let path = Path::new(&f.path);
+            let summary = if !f.enabled {
+                "Desativada".into()
+            } else if !path.is_dir() {
+                "Pasta indisponível".into()
+            } else if kind == "games" {
+                format!("{} jogos", scan::scan_games_folder(path)?.len())
+            } else {
+                format!("{} arquivos", emu::discover(path).len())
+            };
+            list.push(
+                json!({"id":f.id,"kind":kind,"path":f.path,"enabled":f.enabled,"summary":summary}),
+            );
+        }
+    }
+    Ok(list)
+}
+#[tauri::command]
+pub fn add_folder(state: App, kind: String, path: String) -> AppResult<i64> {
+    if !Path::new(&path).is_dir() {
+        return Err(err("Pasta indisponível"));
+    }
+    let id = folders::add(&state.db, &kind, &path)?;
+    reload(&state)?;
+    Ok(id)
+}
+#[tauri::command]
+pub fn set_folder_enabled(state: App, id: i64, enabled: bool) -> AppResult<()> {
+    folders::set_enabled(&state.db, id, enabled)?;
+    reload(&state)
+}
+#[tauri::command]
+pub fn remove_folder(state: App, id: i64) -> AppResult<()> {
+    folders::remove(&state.db, id)?;
+    settings::set(&state.db, &format!("baseline:{id}"), &false)?;
+    reload(&state)
+}
+#[tauri::command]
+pub async fn search_covers(name: String) -> AppResult<Vec<String>> {
+    let Some(key) = secrets::get(SecretKey::SteamGridDbKey)? else {
+        return Ok(vec![]);
+    };
+    artwork::SteamGridDb::new(artwork::STEAMGRIDDB_BASE_URL, key)
+        .search_covers(&name)
+        .await
+}
+fn parent(path: &str) -> AppResult<&Path> {
+    let p = Path::new(path);
+    if !p.is_absolute()
+        || !p.is_file()
+        || !p
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    {
+        return Err(err("Selecione um executável válido"));
+    }
+    p.parent().ok_or_else(|| err("Pasta inválida"))
+}
+#[tauri::command]
+pub async fn inspect_exe(path: String) -> AppResult<Value> {
+    let dir = parent(&path)?;
+    let name = scan::suggest_name(dir);
+    let (appid, schema) = emu::local_schema(dir).unwrap_or_default();
+    let found=emu::find_near_game(dir).into_iter().next().map(|s|json!({"emulator":s.emulator.label(),"count":schema.len().max(emu::read_unlocks(&s).unwrap_or_default().len()),"appid":s.appid}));
+    let mut covers = search_covers(name.clone()).await.unwrap_or_default();
+    if let Some(id) = appid {
+        covers.insert(0, artwork::steam_art(id).cover);
+    }
+    Ok(json!({"suggestedName":name,"covers":covers,"emu":found}))
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManualGame {
+    exe_path: String,
+    name: String,
+    cover: Option<String>,
+    appid: Option<u32>,
+    achievements_dir: Option<String>,
+}
+#[tauri::command]
+pub fn add_manual_game(state: App, game: ManualGame) -> AppResult<i64> {
+    let dir = parent(&game.exe_path)?;
+    if game.name.trim().is_empty() {
+        return Err(err("Informe o nome do jogo"));
+    }
+    if game
+        .achievements_dir
+        .as_ref()
+        .is_some_and(|p| !Path::new(p).is_dir())
+    {
+        return Err(err("Pasta de conquistas inválida"));
+    }
+    let (id, schema) = emu::local_schema(dir).unwrap_or_default();
+    let mut src = games::NewSource::new("manual", &game.exe_path.to_lowercase(), &game.name);
+    src.install_dir = Some(dir.display().to_string());
+    src.exe_path = Some(game.exe_path.clone());
+    let (game_id, _) = merge::attach(&state.db, src, &game.name, game.appid.or(id))?;
+    achievements::upsert_schema(&state.db, game_id, &schema)?;
+    if game.cover.is_some() {
+        games::update(
+            &state.db,
+            game_id,
+            &games::GamePatch {
+                cover: Some(game.cover),
+                ..Default::default()
+            },
+        )?;
+    }
+    if let Some(path) = game.achievements_dir {
+        add_folder(state, "achievements".into(), path)?;
+    }
+    Ok(game_id)
+}
+#[tauri::command]
+pub async fn pick_image(
+    app: AppHandle,
+    target: String,
+    game_id: Option<i64>,
+) -> AppResult<Option<String>> {
+    if !matches!(target.as_str(), "cover" | "avatar" | "banner") {
+        return Err(err("Destino inválido"));
+    }
+    let Some(file) = app
+        .dialog()
+        .file()
+        .add_filter("Imagens", &["jpg", "jpeg", "webp", "png"])
+        .blocking_pick_file()
+    else {
+        return Ok(None);
+    };
+    let src = file.into_path().map_err(err)?;
+    let ext = src
+        .extension()
+        .and_then(|v| v.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    if !matches!(ext.as_str(), "jpg" | "jpeg" | "webp" | "png") {
+        return Err(err("Imagem inválida"));
+    }
+    let dir = app.path().app_data_dir().map_err(err)?.join("images");
+    std::fs::create_dir_all(&dir)?;
+    let dest = dir.join(format!(
+        "{}-{}-{}.{}",
+        target,
+        game_id.unwrap_or_default(),
+        Local::now().timestamp_millis(),
+        ext
+    ));
+    std::fs::copy(src, &dest)?;
+    Ok(Some(dest.display().to_string()))
+}
+#[tauri::command]
+pub fn test_toast(app: AppHandle, state: App) -> AppResult<()> {
+    let a = stats::rarest_unlocked(&state.db, 1)?
+        .pop()
+        .map(|a| view(&state.db, a))
+        .transpose()?
+        .unwrap_or_else(toast::example);
+    toast::show(&app, &a, &prefs(&state.db)?)
+}
+pub async fn synchronize(app: AppHandle, local: bool) -> AppResult<()> {
+    let state = app.state::<Runtime>();
+    let _guard = state.syncing.lock().await;
+    let db = state.db.clone();
+    let mut deps = SyncDeps {
+        db: db.clone(),
+        steam: None,
+        steam_id: prefs(&db)?.steam_id,
+        paths: StorePaths {
+            steam_dir: steam_local::find_steam_dir(),
+            epic_manifests: epic::DEFAULT_MANIFESTS_DIR.into(),
+            gog_db: gog::DEFAULT_DB_PATH.into(),
+        },
+    };
+    let progress = |p| {
+        let _ = app.emit("sync-progress", p);
+    };
+    if local {
+        sync::stores(&deps, progress)?;
+        let _ = app.emit("library-changed", ());
+    }
+    if let Some(id) = &deps.steam_id {
+        deps.steam = steam()?;
+        if let Some(api) = &deps.steam {
+            if let Err(e) = seed_profile(&db, api, id).await {
+                eprintln!("Orbit: {e}");
+            }
+            sync::steam_library(&deps, progress).await?;
+            let _ = app.emit("library-changed", ());
+        }
+    }
+    Ok(())
+}
+#[tauri::command]
+pub async fn sync_now(app: AppHandle) -> AppResult<()> {
+    synchronize(app, true).await
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn home_on_empty_db_has_no_hero() {
+        let db = Db::open_in_memory().unwrap();
+        assert!(home_data(&db).unwrap()["hero"].is_null());
+    }
+    #[test]
+    fn list_games_installed_only_filters() {
+        let db = Db::open_in_memory().unwrap();
+        let mut s = games::NewSource::new("steam", "1", "A");
+        s.installed = false;
+        games::upsert_source(&db, &s).unwrap();
+        games::upsert_source(&db, &games::NewSource::new("gog", "2", "B")).unwrap();
+        let list = cards(
+            &db,
+            Filter {
+                installed_only: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "B");
+    }
+    #[tokio::test]
+    async fn profile_defaults_to_steam_name_when_empty() {
+        let db = Db::open_in_memory().unwrap();
+        let server = httpmock::MockServer::start_async().await;
+        server.mock_async(|_,then|{then.status(200).body(r#"{"response":{"players":[{"personaname":"Teste","avatarfull":"https://example.invalid/a"}]}}"#);}).await;
+        seed_profile(&db, &SteamApi::new(&server.base_url(), "test".into()), "1")
+            .await
+            .unwrap();
+        assert_eq!(profile::get(&db).unwrap().name, "Teste");
+    }
+    #[test]
+    fn account_status_reports_missing_steam_key() {
+        assert_eq!(steam_status(false, None, 0)["state"], "missing_key");
+    }
+    #[test]
+    fn home_uses_steam_activity_without_inventing_local_sessions() {
+        let db = Db::open_in_memory().unwrap();
+        for (id, name, time) in [("1", "A", 100), ("2", "B", 200)] {
+            games::upsert_source(&db, &games::NewSource::new("steam", id, name)).unwrap();
+            settings::set(&db, &format!("steamLastPlayed:{id}"), &time).unwrap();
+        }
+        let home = home_data(&db).unwrap();
+        assert_eq!(home["hero"]["name"], "B");
+        assert_eq!(home["hero"]["lastPlayed"], 200);
+        assert_eq!(home["hero"]["sourceList"][0]["storeId"], "2");
+        assert_eq!(home["card"]["yearMinutes"], 0);
+    }
+    #[test]
+    fn settings_and_nullable_patches_follow_the_web_contract() {
+        let db = Db::open_in_memory().unwrap();
+        let defaults = json!(prefs(&db).unwrap());
+        assert_eq!(defaults["notifyPosition"], "bottom-right");
+        assert_eq!(defaults["autostart"], true);
+        let patch = json!({"rating":null});
+        assert_eq!(field::<Option<i64>>(&patch, "rating").unwrap(), Some(None));
+        assert_eq!(field::<Option<i64>>(&patch, "favoriteRank").unwrap(), None);
+    }
+}

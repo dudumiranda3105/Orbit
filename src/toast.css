@@ -1,0 +1,77 @@
+#toast {
+  --surface: #121214;
+  --ink: #f2f2f2;
+  --mute: #b7b7bf;
+  --head: "Space Grotesk", sans-serif;
+}
+#toast[data-theme="light"] {
+  --surface: #f6f6f8;
+  --ink: #141418;
+  --mute: #555561;
+}
+.toast {
+  box-sizing: border-box;
+  width: 380px;
+  height: 96px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px;
+  border: 1px solid var(--accent);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--ink);
+  font:
+    500 12px Onest,
+    sans-serif;
+}
+.badge {
+  flex: 0 0 60px;
+  height: 60px;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--accent) 17%, var(--surface));
+  color: var(--accent);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.badge img {
+  width: 60px;
+  height: 60px;
+  object-fit: cover;
+}
+.copy {
+  min-width: 0;
+}
+.copy small,
+.rare {
+  color: color-mix(in srgb, var(--accent) 75%, var(--ink));
+}
+.copy small {
+  font: 600 13px var(--head);
+}
+.copy b {
+  display: block;
+  margin: 2px 0;
+  font: 700 19px var(--head);
+}
+.copy b,
+.game {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.meta {
+  display: flex;
+  align-items: center;
+  color: var(--mute);
+  gap: 5px;
+  white-space: nowrap;
+}
+.meta svg {
+  flex: none;
+}
+.meta span + span::before {
+  content: "· ";
+  color: var(--mute);
+}

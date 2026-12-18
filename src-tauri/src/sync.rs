@@ -185,6 +185,9 @@ async fn sync_owned(
             local.get(&g.appid).map(|x| x.install_dir.as_path()),
         )?;
         playtime(&d.db, game, g.playtime_minutes)?;
+        if let Some(last) = g.last_played.filter(|t| *t > 0) {
+            crate::db::settings::set(&d.db, &format!("steamLastPlayed:{}", g.appid), &last)?;
+        }
         if only.is_some()
             || g.playtime_minutes > 0
             || !d.db.conn().query_row(

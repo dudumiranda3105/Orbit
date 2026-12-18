@@ -15,11 +15,31 @@
         "title": "Orbit",
         "width": 1280,
         "height": 800,
-        "backgroundColor": "#000000"
+        "backgroundColor": "#000000",
+        "visible": false
+      },
+      {
+        "url": "toast.html",
+        "transparent": true,
+        "skipTaskbar": true,
+        "shadow": false,
+        "height": 96,
+        "label": "toast",
+        "focus": false,
+        "visible": false,
+        "resizable": false,
+        "alwaysOnTop": true,
+        "decorations": false,
+        "width": 380,
+        "focusable": false
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost data: https://cdn.cloudflare.steamstatic.com https://steamcdn-a.akamaihd.net https://cdn2.steamgriddb.com; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost ws://localhost:1421",
+      "assetProtocol": {
+        "scope": ["$APPDATA/images/**"],
+        "enable": true
+      }
     }
   },
   "bundle": {

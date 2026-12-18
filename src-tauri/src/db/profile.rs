@@ -3,7 +3,7 @@ use crate::AppResult;
 use rusqlite::types::Value;
 use rusqlite::{params, params_from_iter};
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SetupItem {
     pub icon: String,
     pub name: String,
