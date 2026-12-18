@@ -1,0 +1,369 @@
+use super::Db;
+use crate::{AppError, AppResult};
+use rusqlite::{params, OptionalExtension, Row};
+
+fn fold(c: char) -> Option<char> {
+    let base = match c {
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' => 'a',
+        'ç' | 'ć' | 'č' => 'c',
+        'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ę' => 'e',
+        'ì' | 'í' | 'î' | 'ï' | 'ī' => 'i',
+        'ñ' | 'ń' => 'n',
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' => 'o',
+        'ù' | 'ú' | 'û' | 'ü' | 'ū' => 'u',
+        'ý' | 'ÿ' => 'y',
+        'š' | 'ś' => 's',
+        'ž' | 'ź' | 'ż' => 'z',
+        'ł' => 'l',
+        c => c,
+    };
+    base.is_alphanumeric().then_some(base)
+}
+
+/// Minúsculas, sem acentos, sem `™®©` e sem pontuação: só letras e números.
+pub fn norm_name(s: &str) -> String {
+    s.chars().flat_map(char::to_lowercase).filter_map(fold).collect()
+}
+
+#[derive(Debug, Clone)]
+pub struct NewSource {
+    /// Quando informado, a fonte entra nesse jogo em vez de criar um novo.
+    pub game_id: Option<i64>,
+    pub kind: String,
+    pub store_id: String,
+    pub name: String,
+    pub steam_appid: Option<i64>,
+    pub install_dir: Option<String>,
+    pub exe_path: Option<String>,
+    pub installed: bool,
+    pub launch_uri: Option<String>,
+    pub no_merge: bool,
+}
+
+impl NewSource {
+    pub fn new(kind: &str, store_id: &str, name: &str) -> Self {
+        NewSource {
+            game_id: None,
+            kind: kind.into(),
+            store_id: store_id.into(),
+            name: name.into(),
+            steam_appid: None,
+            install_dir: None,
+            exe_path: None,
+            installed: true,
+            launch_uri: None,
+            no_merge: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct GameFilter {
+    pub search: Option<String>,
+    pub include_hidden: bool,
+    pub finished: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct GameRow {
+    pub id: i64,
+    pub name: String,
+    pub norm_name: String,
+    pub steam_appid: Option<i64>,
+    pub cover: Option<String>,
+    pub hero: Option<String>,
+    pub logo: Option<String>,
+    pub hidden: bool,
+    pub finished: bool,
+    pub rating: Option<i64>,
+    pub favorite_rank: Option<i64>,
+    pub created_at: i64,
+}
+
+/// `None` não mexe no campo; `Some(None)` limpa o campo.
+#[derive(Debug, Clone, Default)]
+pub struct GamePatch {
+    pub name: Option<String>,
+    pub steam_appid: Option<Option<i64>>,
+    pub cover: Option<Option<String>>,
+    pub hero: Option<Option<String>>,
+    pub logo: Option<Option<String>>,
+    pub hidden: Option<bool>,
+    pub finished: Option<bool>,
+    pub rating: Option<Option<i64>>,
+    pub favorite_rank: Option<Option<i64>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SourceRow {
+    pub id: i64,
+    pub game_id: i64,
+    pub kind: String,
+    pub store_id: String,
+    pub install_dir: Option<String>,
+    pub exe_path: Option<String>,
+    pub installed: bool,
+    pub launch_uri: Option<String>,
+    pub no_merge: bool,
+}
+
+const GAME_COLS: &str = "id, name, norm_name, steam_appid, cover, hero, logo, hidden, finished, rating, favorite_rank, created_at";
+
+fn game_row(r: &Row) -> rusqlite::Result<GameRow> {
+    Ok(GameRow {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        norm_name: r.get(2)?,
+        steam_appid: r.get(3)?,
+        cover: r.get(4)?,
+        hero: r.get(5)?,
+        logo: r.get(6)?,
+        hidden: r.get(7)?,
+        finished: r.get(8)?,
+        rating: r.get(9)?,
+        favorite_rank: r.get(10)?,
+        created_at: r.get(11)?,
+    })
+}
+
+/// Cria (ou atualiza) a fonte `(kind, store_id)` e devolve o id dela.
+/// Fonte nova sem `game_id` cria também o jogo. Fonte que já existe só atualiza os dados de instalação.
+pub fn upsert_source(db: &Db, s: &NewSource) -> AppResult<i64> {
+    let mut conn = db.conn();
+    let tx = conn.transaction()?;
+    let existing: Option<i64> = tx
+        .query_row(
+            "SELECT id FROM sources WHERE kind = ?1 AND store_id = ?2",
+            params![s.kind, s.store_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let id = match existing {
+        Some(id) => {
+            tx.execute(
+                "UPDATE sources SET install_dir = ?2, exe_path = ?3, installed = ?4, launch_uri = ?5 WHERE id = ?1",
+                params![id, s.install_dir, s.exe_path, s.installed, s.launch_uri],
+            )?;
+            id
+        }
+        None => {
+            let game_id = match s.game_id {
+                Some(g) => g,
+                None => {
+                    tx.execute(
+                        "INSERT INTO games (name, norm_name, steam_appid) VALUES (?1, ?2, ?3)",
+                        params![s.name, norm_name(&s.name), s.steam_appid],
+                    )?;
+                    tx.last_insert_rowid()
+                }
+            };
+            tx.execute(
+                "INSERT INTO sources (game_id, kind, store_id, install_dir, exe_path, installed, launch_uri, no_merge)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![game_id, s.kind, s.store_id, s.install_dir, s.exe_path, s.installed, s.launch_uri, s.no_merge],
+            )?;
+            tx.last_insert_rowid()
+        }
+    };
+    tx.commit()?;
+    Ok(id)
+}
+
+pub fn list(db: &Db, f: &GameFilter) -> AppResult<Vec<GameRow>> {
+    let conn = db.conn();
+    let sql = format!(
+        "SELECT {GAME_COLS} FROM games
+         WHERE (?1 OR hidden = 0)
+           AND (?2 IS NULL OR norm_name LIKE '%' || ?2 || '%')
+           AND (?3 IS NULL OR finished = ?3)
+         ORDER BY norm_name, id"
+    );
+    let search = f.search.as_deref().map(norm_name).filter(|s| !s.is_empty());
+    let mut st = conn.prepare(&sql)?;
+    let rows = st
+        .query_map(params![f.include_hidden, search, f.finished], game_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+pub fn get(db: &Db, id: i64) -> AppResult<GameRow> {
+    db.conn()
+        .query_row(&format!("SELECT {GAME_COLS} FROM games WHERE id = ?1"), params![id], game_row)
+        .optional()?
+        .ok_or_else(|| AppError::NotFound(format!("jogo {id}")))
+}
+
+pub fn update(db: &Db, id: i64, p: &GamePatch) -> AppResult<()> {
+    let cur = get(db, id)?;
+    let name = p.name.clone().unwrap_or(cur.name);
+    db.conn().execute(
+        "UPDATE games SET name = ?2, norm_name = ?3, steam_appid = ?4, cover = ?5, hero = ?6, logo = ?7,
+           hidden = ?8, finished = ?9, rating = ?10, favorite_rank = ?11 WHERE id = ?1",
+        params![
+            id,
+            name,
+            norm_name(&name),
+            p.steam_appid.unwrap_or(cur.steam_appid),
+            p.cover.clone().unwrap_or(cur.cover),
+            p.hero.clone().unwrap_or(cur.hero),
+            p.logo.clone().unwrap_or(cur.logo),
+            p.hidden.unwrap_or(cur.hidden),
+            p.finished.unwrap_or(cur.finished),
+            p.rating.unwrap_or(cur.rating),
+            p.favorite_rank.unwrap_or(cur.favorite_rank),
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn sources_of(db: &Db, game_id: i64) -> AppResult<Vec<SourceRow>> {
+    let conn = db.conn();
+    let mut st = conn.prepare(
+        "SELECT id, game_id, kind, store_id, install_dir, exe_path, installed, launch_uri, no_merge
+         FROM sources WHERE game_id = ?1 ORDER BY id",
+    )?;
+    let rows = st
+        .query_map(params![game_id], |r| {
+            Ok(SourceRow {
+                id: r.get(0)?,
+                game_id: r.get(1)?,
+                kind: r.get(2)?,
+                store_id: r.get(3)?,
+                install_dir: r.get(4)?,
+                exe_path: r.get(5)?,
+                installed: r.get(6)?,
+                launch_uri: r.get(7)?,
+                no_merge: r.get(8)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    pub fn game_id(db: &Db, name: &str) -> i64 {
+        list(db, &GameFilter { include_hidden: true, ..Default::default() })
+            .unwrap()
+            .into_iter()
+            .find(|g| g.name == name)
+            .unwrap()
+            .id
+    }
+
+    #[test]
+    fn norm_name_ignores_case_marks_and_accents() {
+        assert_eq!(norm_name("Call of Duty® 4"), norm_name("call of duty 4"));
+        assert_eq!(norm_name("Call of Duty® 4"), "callofduty4");
+        assert_eq!(norm_name("Ação Total 2"), "acaototal2");
+        assert_eq!(norm_name("Game™: The - Sequel©"), "gamethesequel");
+    }
+
+    #[test]
+    fn upsert_source_is_idempotent() {
+        let db = Db::open_in_memory().unwrap();
+        let a = upsert_source(&db, &NewSource::new("steam", "10", "Counter-Strike")).unwrap();
+        let b = upsert_source(&db, &NewSource::new("steam", "10", "Counter-Strike")).unwrap();
+        assert_eq!(a, b);
+        assert_eq!(list(&db, &GameFilter::default()).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn upsert_source_refreshes_install_info() {
+        let db = Db::open_in_memory().unwrap();
+        let mut s = NewSource::new("steam", "10", "CS");
+        upsert_source(&db, &s).unwrap();
+        s.installed = false;
+        s.install_dir = Some("D:\\Jogos\\Ação 2".into());
+        upsert_source(&db, &s).unwrap();
+        let g = game_id(&db, "CS");
+        let src = &sources_of(&db, g).unwrap()[0];
+        assert!(!src.installed);
+        assert_eq!(src.install_dir.as_deref(), Some("D:\\Jogos\\Ação 2"));
+    }
+
+    #[test]
+    fn upsert_source_can_attach_to_existing_game() {
+        let db = Db::open_in_memory().unwrap();
+        upsert_source(&db, &NewSource::new("steam", "10", "CS")).unwrap();
+        let g = game_id(&db, "CS");
+        let mut s = NewSource::new("emu", "cs-emu", "CS");
+        s.game_id = Some(g);
+        upsert_source(&db, &s).unwrap();
+        assert_eq!(sources_of(&db, g).unwrap().len(), 2);
+        assert_eq!(list(&db, &GameFilter::default()).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn favorite_rank_is_unique() {
+        let db = Db::open_in_memory().unwrap();
+        upsert_source(&db, &NewSource::new("steam", "1", "A")).unwrap();
+        upsert_source(&db, &NewSource::new("steam", "2", "B")).unwrap();
+        let (a, b) = (game_id(&db, "A"), game_id(&db, "B"));
+        let p = GamePatch { favorite_rank: Some(Some(1)), ..Default::default() };
+        update(&db, a, &p).unwrap();
+        assert!(update(&db, b, &p).is_err());
+    }
+
+    #[test]
+    fn rating_must_be_between_1_and_5() {
+        let db = Db::open_in_memory().unwrap();
+        upsert_source(&db, &NewSource::new("steam", "1", "A")).unwrap();
+        let a = game_id(&db, "A");
+        let bad = GamePatch { rating: Some(Some(6)), ..Default::default() };
+        assert!(update(&db, a, &bad).is_err());
+        let ok = GamePatch { rating: Some(Some(5)), ..Default::default() };
+        update(&db, a, &ok).unwrap();
+        assert_eq!(get(&db, a).unwrap().rating, Some(5));
+    }
+
+    #[test]
+    fn update_changes_name_and_norm_name_and_flags() {
+        let db = Db::open_in_memory().unwrap();
+        upsert_source(&db, &NewSource::new("steam", "1", "A")).unwrap();
+        let a = game_id(&db, "A");
+        let p = GamePatch {
+            name: Some("Ação Total 2".into()),
+            hidden: Some(true),
+            finished: Some(true),
+            cover: Some(Some("c.png".into())),
+            ..Default::default()
+        };
+        update(&db, a, &p).unwrap();
+        let g = get(&db, a).unwrap();
+        assert_eq!(g.name, "Ação Total 2");
+        assert_eq!(g.norm_name, "acaototal2");
+        assert!(g.hidden && g.finished);
+        assert_eq!(g.cover.as_deref(), Some("c.png"));
+    }
+
+    #[test]
+    fn get_missing_game_is_not_found() {
+        let db = Db::open_in_memory().unwrap();
+        assert!(matches!(get(&db, 42), Err(crate::AppError::NotFound(_))));
+    }
+
+    #[test]
+    fn list_filters_hidden_search_and_finished() {
+        let db = Db::open_in_memory().unwrap();
+        upsert_source(&db, &NewSource::new("steam", "1", "Portal")).unwrap();
+        upsert_source(&db, &NewSource::new("steam", "2", "Half-Life")).unwrap();
+        let h = game_id(&db, "Half-Life");
+        update(&db, h, &GamePatch { hidden: Some(true), ..Default::default() }).unwrap();
+        assert_eq!(list(&db, &GameFilter::default()).unwrap().len(), 1);
+        let all = GameFilter { include_hidden: true, ..Default::default() };
+        assert_eq!(list(&db, &all).unwrap().len(), 2);
+        let s = GameFilter { search: Some("half".into()), include_hidden: true, ..Default::default() };
+        assert_eq!(list(&db, &s).unwrap().len(), 1);
+        let f = GameFilter { finished: Some(true), include_hidden: true, ..Default::default() };
+        assert_eq!(list(&db, &f).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn source_kind_is_checked() {
+        let db = Db::open_in_memory().unwrap();
+        assert!(upsert_source(&db, &NewSource::new("xbox", "1", "A")).is_err());
+    }
+}
