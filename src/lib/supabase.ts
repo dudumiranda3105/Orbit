@@ -42,7 +42,8 @@ export function getSupabaseConfig(): SupabaseConfig | null {
     // ignore malformed local storage
   }
   const envUrl = import.meta.env.VITE_SUPABASE_URL as string | undefined;
-  const envKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
+  const envKey = (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+    import.meta.env.VITE_SUPABASE_ANON_KEY) as string | undefined;
   if (envUrl && envKey) {
     return { url: normalizeUrl(envUrl), anonKey: envKey.trim() };
   }
@@ -255,4 +256,59 @@ export async function signOut(): Promise<void> {
   storeSession(null);
   localStorage.removeItem(OFFLINE_KEY);
   window.dispatchEvent(new Event("orbit-auth"));
+}
+
+export interface CloudProfile {
+  id: string;
+  username: string;
+  bio: string;
+}
+
+export async function fetchCloudProfile(
+  session?: AuthSession | null,
+): Promise<CloudProfile | null> {
+  const active = session ?? getStoredSession();
+  const cfg = getSupabaseConfig();
+  if (!active || !cfg) return null;
+  try {
+    const res = await fetch(
+      `${cfg.url}/rest/v1/profiles?id=eq.${encodeURIComponent(active.user.id)}&select=id,username,bio`,
+      {
+        headers: {
+          apikey: cfg.anonKey,
+          Authorization: `Bearer ${active.accessToken}`,
+        },
+      },
+    );
+    if (!res.ok) return null;
+    const rows = (await res.json()) as CloudProfile[];
+    return rows[0] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveCloudProfile(patch: {
+  username?: string;
+  bio?: string;
+}): Promise<void> {
+  const active = getStoredSession();
+  const cfg = getSupabaseConfig();
+  if (!active || !cfg) return;
+  try {
+    await fetch(
+      `${cfg.url}/rest/v1/profiles?id=eq.${encodeURIComponent(active.user.id)}`,
+      {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          apikey: cfg.anonKey,
+          Authorization: `Bearer ${active.accessToken}`,
+        },
+        body: JSON.stringify(patch),
+      },
+    );
+  } catch {
+    // best-effort sync when offline
+  }
 }

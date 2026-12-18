@@ -13,6 +13,7 @@ import {
 import logo from "../assets/logo.png";
 import { updateProfile } from "../lib/api";
 import {
+  fetchCloudProfile,
   getSupabaseConfig,
   saveSupabaseConfig,
   setOfflineBypass,
@@ -110,7 +111,11 @@ export function Auth({ onDone }: { onDone?: () => void }) {
       if (mode === "login") {
         const session = await signInWithPassword(email, password);
         try {
-          await updateProfile({ name: session.user.username });
+          const cloud = await fetchCloudProfile(session);
+          await updateProfile({
+            name: cloud?.username || session.user.username,
+            ...(cloud?.bio ? { bio: cloud.bio } : {}),
+          });
         } catch {
           // local profile sync is best-effort
         }
@@ -119,7 +124,10 @@ export function Auth({ onDone }: { onDone?: () => void }) {
         const res = await signUpWithPassword(email, password, username);
         if (res.session) {
           try {
-            await updateProfile({ name: res.session.user.username });
+            const cloud = await fetchCloudProfile(res.session);
+            await updateProfile({
+              name: cloud?.username || res.session.user.username,
+            });
           } catch {
             // best-effort
           }

@@ -10,6 +10,7 @@ import {
   type SetupItem,
 } from "../lib/api";
 import { background } from "../lib/media";
+import { saveCloudProfile } from "../lib/supabase";
 
 export const SETUP_ICON_OPTIONS = [
   { value: "cpu", label: "Processador" },
@@ -78,6 +79,10 @@ export function EditProfileDialog({
         bio: bio.trim(),
         avatar,
         banner,
+      });
+      await saveCloudProfile({
+        username: name.trim() || profile.name,
+        bio: bio.trim(),
       });
 
       const cleanedSetup = items
