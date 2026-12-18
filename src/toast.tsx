@@ -29,7 +29,7 @@ export function Toast({ ach }: { ach: AchievementView }) {
         )}
       </div>
       <div className="copy">
-        <small>Conquista desbloqueada</small>
+        {ach.id !== -1 && <small>Conquista desbloqueada</small>}
         <b>{ach.name}</b>
         <div className="meta">
           {ach.origin && <SourceIcon kind={ach.origin} />}

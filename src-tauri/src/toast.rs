@@ -21,6 +21,19 @@ pub fn example() -> AchievementView {
         origin: Some("steam".into()),
     }
 }
+/// Aviso único para um lote grande de desbloqueios (`id` -1 marca o aviso agrupado).
+pub fn grouped(game_name: &str, count: usize) -> AchievementView {
+    AchievementView {
+        id: -1,
+        game_name: game_name.into(),
+        name: format!("{count} conquistas desbloqueadas"),
+        api_name: String::new(),
+        origin: None,
+        global_pct: None,
+        unlocked_at: Some(chrono::Utc::now().timestamp()),
+        ..example()
+    }
+}
 fn rarity(a: &AchievementView) -> String {
     if a.origin.as_deref() == Some("emu") {
         return "Emulador, sem estatística global".into();
@@ -54,13 +67,33 @@ fn visible(win: &tauri::WebviewWindow, show: bool, token: u64) -> AppResult<()> 
     })
     .map_err(err)
 }
+const CARD_SECS: u64 = 6;
+static NEXT_FREE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+/// Quanto esperar para exibir um cartão sem cobrir o anterior; reserva o próximo espaço livre.
+fn schedule(
+    free: &mut std::time::Instant,
+    now: std::time::Instant,
+    card: std::time::Duration,
+) -> std::time::Duration {
+    let start = (*free).max(now);
+    *free = start + card;
+    start - now
+}
 pub fn show(app: &AppHandle, ach: &AchievementView, s: &Settings) -> AppResult<()> {
     if s.notify_windows {
         if let Err(e) = app
             .notification()
             .builder()
-            .title(format!("Conquista desbloqueada: {}", ach.name))
-            .body(format!("{}, {}", ach.game_name, rarity(ach)))
+            .title(if ach.id == -1 {
+                ach.name.clone()
+            } else {
+                format!("Conquista desbloqueada: {}", ach.name)
+            })
+            .body(if ach.id == -1 {
+                ach.game_name.clone()
+            } else {
+                format!("{}, {}", ach.game_name, rarity(ach))
+            })
             .show()
         {
             eprintln!("Orbit: {e}");
@@ -69,6 +102,27 @@ pub fn show(app: &AppHandle, ach: &AchievementView, s: &Settings) -> AppResult<(
     if !s.notify_card && !s.notify_sound {
         return Ok(());
     }
+    let now = std::time::Instant::now();
+    let delay = {
+        let mut free = NEXT_FREE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut at = free.unwrap_or(now);
+        let d = schedule(&mut at, now, std::time::Duration::from_secs(CARD_SECS));
+        *free = Some(at);
+        d
+    };
+    if delay.is_zero() {
+        return present(app, ach, s);
+    }
+    let (app, ach, s) = (app.clone(), ach.clone(), s.clone());
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(delay).await;
+        if let Err(e) = present(&app, &ach, &s) {
+            eprintln!("Orbit: {e}");
+        }
+    });
+    Ok(())
+}
+fn present(app: &AppHandle, ach: &AchievementView, s: &Settings) -> AppResult<()> {
     let win = app
         .get_webview_window("toast")
         .ok_or_else(|| err("Janela de aviso ausente"))?;
@@ -103,7 +157,7 @@ pub fn show(app: &AppHandle, ach: &AchievementView, s: &Settings) -> AppResult<(
     )
     .map_err(err)?;
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+        tokio::time::sleep(std::time::Duration::from_secs(CARD_SECS)).await;
         if GENERATION.load(Ordering::SeqCst) == token {
             let _ = visible(&win, false, token);
         }
@@ -113,6 +167,24 @@ pub fn show(app: &AppHandle, ach: &AchievementView, s: &Settings) -> AppResult<(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cards_are_queued_one_after_another() {
+        let t0 = std::time::Instant::now();
+        let mut free = t0;
+        let d = std::time::Duration::from_secs(6);
+        assert_eq!(schedule(&mut free, t0, d), std::time::Duration::ZERO);
+        assert_eq!(schedule(&mut free, t0, d), d);
+        assert_eq!(schedule(&mut free, t0, d), d * 2);
+        let later = t0 + d * 10;
+        assert_eq!(schedule(&mut free, later, d), std::time::Duration::ZERO);
+    }
+    #[test]
+    fn grouped_notice_names_count_and_game() {
+        let g = grouped("Jogo", 7);
+        assert_eq!(g.name, "7 conquistas desbloqueadas");
+        assert_eq!(g.game_name, "Jogo");
+        assert_eq!(g.id, -1);
+    }
     #[test]
     fn native_rarity() {
         let mut a = example();

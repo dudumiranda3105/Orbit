@@ -2,9 +2,10 @@ use crate::{
     db::{
         achievements::{self, UnlockOutcome},
         folders,
-        games::NewSource,
+        games::{self, NewSource},
         settings, Db,
     },
+    commands::{self, AchievementView},
     emu, merge, AppError, AppResult,
 };
 use notify_debouncer_full::{
@@ -45,12 +46,11 @@ pub fn scan_achievement_folder(db: &Db, root: &Path, baseline: bool) -> AppResul
         settings::get::<std::collections::HashSet<PathBuf>>(db, &pending_key)?.unwrap_or_default();
     let previous = pending.clone();
     for save in emu::discover(root) {
+        // Uma entrada com data 0 ainda está sendo escrita: só ela é ignorada, sem esperar.
         let read = || {
-            let list = emu::read_unlocks(&save)?;
-            if list.iter().any(|a| a.unlocked_at <= 0) {
-                return Err(AppError::Parse("data de conquista incompleta".into()));
-            }
-            Ok(list)
+            let mut list = emu::read_unlocks(&save)?;
+            list.retain(|a| a.unlocked_at > 0);
+            Ok::<_, AppError>(list)
         };
         let items = match read() {
             Ok(items) => items,
@@ -108,39 +108,128 @@ pub fn scan_achievement_folder(db: &Db, root: &Path, baseline: bool) -> AppResul
     Ok(events)
 }
 
-type Handler = Arc<Mutex<Box<dyn Fn(NewUnlock) + Send>>>;
+/// Acima disso, os desbloqueios de um mesmo jogo viram um aviso só.
+const GROUP_ABOVE: usize = 3;
+#[derive(Clone)]
+pub enum Notice {
+    One(AchievementView),
+    Group { game_name: String, count: usize },
+}
+/// Monta os avisos de um lote e marca todos os desbloqueios como notificados, mesmo se o aviso
+/// falhar (senão `record_unlock` nunca devolveria `New` de novo e o aviso se perderia).
+pub fn deliver(
+    db: &Db,
+    events: Vec<NewUnlock>,
+    mut show: impl FnMut(&Notice) -> AppResult<()>,
+) -> AppResult<()> {
+    let mut by_game: Vec<(i64, Vec<i64>)> = vec![];
+    for e in events {
+        match by_game.iter_mut().find(|(g, _)| *g == e.game_id) {
+            Some((_, ids)) => ids.push(e.achievement_id),
+            None => by_game.push((e.game_id, vec![e.achievement_id])),
+        }
+    }
+    for (game_id, ids) in by_game {
+        let rows: Vec<_> = achievements::for_game(db, game_id)?
+            .into_iter()
+            .filter(|a| ids.contains(&a.id) && !a.notified)
+            .collect();
+        // Erro ao montar o aviso de um jogo não pode perder os outros jogos do lote.
+        let notices = if rows.len() > GROUP_ABOVE {
+            games::get(db, game_id)
+                .map(|g| {
+                    vec![Notice::Group {
+                        game_name: g.name,
+                        count: rows.len(),
+                    }]
+                })
+                .map_err(|e| eprintln!("Orbit: {e}"))
+                .unwrap_or_default()
+        } else {
+            rows.iter()
+                .filter_map(|r| {
+                    commands::view(db, r.clone())
+                        .map(Notice::One)
+                        .map_err(|e| eprintln!("Orbit: {e}"))
+                        .ok()
+                })
+                .collect()
+        };
+        for n in &notices {
+            if let Err(e) = show(n) {
+                eprintln!("Orbit: {e}");
+            }
+        }
+        for r in rows {
+            if let Err(e) = achievements::mark_notified(db, r.id) {
+                eprintln!("Orbit: {e}");
+            }
+        }
+    }
+    Ok(())
+}
+/// Recebe os desbloqueios novos de uma varredura de uma vez. Sem `Mutex`: o callback pode falar com
+/// a janela principal e não deve segurar trava nenhuma enquanto isso.
+type Handler = Arc<dyn Fn(Vec<NewUnlock>) + Send + Sync>;
 type Watch = Debouncer<RecommendedWatcher, RecommendedCache>;
 pub struct AchievementWatcher {
     db: Arc<Db>,
     callback: Handler,
     active: HashMap<PathBuf, Watch>,
+    errors: HashMap<PathBuf, String>,
 }
 fn observe(db: &Db, root: &Path, callback: &Handler) -> AppResult<()> {
     let baseline = !settings::get::<bool>(db, &baseline_key(db, root)?)?.unwrap_or(false);
-    for event in scan_achievement_folder(db, root, baseline)? {
-        (callback.lock().unwrap_or_else(|e| e.into_inner()))(event);
+    let events = scan_achievement_folder(db, root, baseline)?;
+    if !events.is_empty() {
+        callback(events);
     }
     Ok(())
 }
 impl AchievementWatcher {
+    /// Observador sem pastas; `set_folders` as acrescenta depois.
+    pub fn new(db: Arc<Db>, on_unlock: impl Fn(Vec<NewUnlock>) + Send + Sync + 'static) -> Self {
+        Self {
+            db,
+            callback: Arc::new(on_unlock),
+            active: HashMap::new(),
+            errors: HashMap::new(),
+        }
+    }
+    #[cfg(test)]
     pub fn start(
         db: Arc<Db>,
         folders: Vec<PathBuf>,
-        on_unlock: impl Fn(NewUnlock) + Send + 'static,
-    ) -> AppResult<Self> {
-        let mut watcher = Self {
-            db,
-            callback: Arc::new(Mutex::new(Box::new(on_unlock))),
-            active: HashMap::new(),
-        };
-        watcher.set_folders(folders)?;
-        Ok(watcher)
+        on_unlock: impl Fn(Vec<NewUnlock>) + Send + Sync + 'static,
+    ) -> Self {
+        let mut watcher = Self::new(db, on_unlock);
+        watcher.set_folders(folders);
+        watcher
     }
-    pub fn set_folders(&mut self, folders: Vec<PathBuf>) -> AppResult<()> {
+    /// Observa todas as pastas que der. Uma pasta ruim não atrapalha as outras: o erro fica
+    /// guardado por pasta (`error_for`) para a interface mostrar.
+    pub fn set_folders(&mut self, folders: Vec<PathBuf>) {
         self.active.retain(|p, _| folders.contains(p));
+        self.errors.retain(|p, _| folders.contains(p));
         for path in folders {
+            match self.add_folder(path.clone()) {
+                Ok(()) => {
+                    self.errors.remove(&path);
+                }
+                Err(e) => {
+                    eprintln!("Orbit: {e}");
+                    self.errors.insert(path, e.to_string());
+                }
+            }
+        }
+    }
+    pub fn error_for(&self, path: &Path) -> Option<&str> {
+        self.errors.get(path).map(String::as_str)
+    }
+    fn add_folder(&mut self, path: PathBuf) -> AppResult<()> {
+        {
             if self.active.contains_key(&path) {
-                continue;
+                return Ok(());
             }
             let db = self.db.clone();
             let callback = self.callback.clone();
@@ -168,8 +257,10 @@ impl AchievementWatcher {
             watcher
                 .watch(&path, RecursiveMode::Recursive)
                 .map_err(error)?;
-            observe(&self.db, &path, &self.callback)?;
+            // Já vigiada, mesmo que a primeira varredura falhe.
+            let first = observe(&self.db, &path, &self.callback);
             self.active.insert(path, watcher);
+            first?;
         }
         Ok(())
     }
@@ -219,16 +310,135 @@ mod tests {
     fn watcher_survives_half_written_file() {
         let (db, r, f) = fixture();
         let (tx, rx) = mpsc::channel();
-        let mut w = AchievementWatcher::start(db, vec![r.path().into()], move |u| {
-            let _ = tx.send(u);
-        })
-        .unwrap();
+        let mut w = AchievementWatcher::start(db, vec![r.path().into()], move |us| {
+            for u in us {
+                let _ = tx.send(u);
+            }
+        });
         fs::write(&f, "{").unwrap();
         std::thread::sleep(Duration::from_millis(1300));
         fs::write(f, NEW).unwrap();
         rx.recv_timeout(Duration::from_secs(6)).unwrap();
         assert!(rx.recv_timeout(Duration::from_secs(2)).is_err());
-        w.set_folders(vec![]).unwrap();
+        w.set_folders(vec![]);
+    }
+    #[test]
+    fn bad_folder_does_not_stop_the_others() {
+        let (db, r, _) = fixture();
+        let missing = r.path().join("nao-existe");
+        let mut w = AchievementWatcher::start(db, vec![missing.clone(), r.path().into()], |_| {});
+        assert!(w.active.contains_key(r.path()));
+        assert!(w.error_for(&missing).is_some());
+        assert!(w.error_for(r.path()).is_none());
+        w.set_folders(vec![missing.clone(), r.path().into()]);
+        assert!(w.error_for(&missing).is_some());
+        assert!(w.active.contains_key(r.path()));
+        w.set_folders(vec![r.path().into()]);
+        assert!(w.error_for(&missing).is_none());
+    }
+    #[test]
+    fn empty_watcher_picks_up_folders_added_later() {
+        let (db, r, _) = fixture();
+        let mut w = AchievementWatcher::new(db, |_| {});
+        assert!(w.active.is_empty());
+        w.set_folders(vec![r.path().into()]);
+        assert!(w.active.contains_key(r.path()));
+    }
+    #[test]
+    fn one_failing_game_does_not_lose_the_rest_of_the_batch() {
+        let (db, _r, events) = five_unlocks();
+        let other = db
+            .conn()
+            .query_row("SELECT game_id FROM achievements LIMIT 1", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap();
+        db.conn()
+            .execute_batch(&format!(
+                "INSERT INTO games(id,name,norm_name) VALUES(900,'Outro','outro');
+                 INSERT INTO achievements(id,game_id,api_name,name) VALUES(900,900,'z','z');
+                 INSERT INTO unlocks(achievement_id,unlocked_at,origin,notified) VALUES(900,1,'emu',0);
+                 PRAGMA foreign_keys=OFF;
+                 DELETE FROM games WHERE id={other};"
+            ))
+            .unwrap();
+        let mut batch = events;
+        batch.push(NewUnlock {
+            game_id: 900,
+            achievement_id: 900,
+        });
+        let mut shown = 0;
+        deliver(&db, batch, |_| {
+            shown += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(shown, 1);
+        assert_eq!(notified(&db), 6);
+    }
+    #[test]
+    fn zero_timestamp_skips_only_that_entry() {
+        let (db, r, f) = fixture();
+        fs::write(
+            f,
+            r#"{"a":{"earned":true,"earned_time":0},"b":{"earned":true,"earned_time":5}}"#,
+        )
+        .unwrap();
+        let t = std::time::Instant::now();
+        let events = scan_achievement_folder(&db, r.path(), false).unwrap();
+        assert_eq!(events.len(), 1);
+        assert!(t.elapsed() < Duration::from_millis(900));
+    }
+    fn five_unlocks() -> (Arc<Db>, tempfile::TempDir, Vec<NewUnlock>) {
+        let (db, r, f) = fixture();
+        let body = (1..=5)
+            .map(|i| format!(r#""a{i}":{{"earned":true,"earned_time":{i}}}"#))
+            .collect::<Vec<_>>()
+            .join(",");
+        fs::write(f, format!("{{{body}}}")).unwrap();
+        let events = scan_achievement_folder(&db, r.path(), false).unwrap();
+        (db, r, events)
+    }
+    fn notified(db: &Db) -> i64 {
+        db.conn()
+            .query_row("SELECT count(*) FROM unlocks WHERE notified=1", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    }
+    #[test]
+    fn many_unlocks_become_one_grouped_notice() {
+        let (db, _r, events) = five_unlocks();
+        assert_eq!(events.len(), 5);
+        let mut notices = vec![];
+        deliver(&db, events, |n| {
+            notices.push(n.clone());
+            Ok(())
+        })
+        .unwrap();
+        assert!(matches!(&notices[..], [Notice::Group { count: 5, .. }]));
+        assert_eq!(notified(&db), 5);
+    }
+    #[test]
+    fn up_to_three_unlocks_stay_individual() {
+        let (db, _r, events) = five_unlocks();
+        let mut notices = vec![];
+        deliver(&db, events[..3].to_vec(), |n| {
+            notices.push(n.clone());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(notices.len(), 3);
+        assert!(notices.iter().all(|n| matches!(n, Notice::One(_))));
+    }
+    #[test]
+    fn failed_notice_is_still_marked_as_notified() {
+        let (db, _r, events) = five_unlocks();
+        deliver(&db, events[..2].to_vec(), |_| {
+            Err(AppError::Parse("janela ausente".into()))
+        })
+        .unwrap();
+        assert_eq!(notified(&db), 2);
     }
     #[test]
     fn baseline_is_persistent_and_isolates_unreadable_saves() {

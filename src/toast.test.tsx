@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { render, screen } from "@testing-library/react";
-import { it, expect } from "vitest";
+import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, it, expect } from "vitest";
 import { Toast } from "./toast";
+afterEach(cleanup);
 it("exibe raridade e origem", () => {
   const ach = {
     id: 1,
@@ -25,4 +26,22 @@ it("exibe raridade e origem", () => {
     expect(screen.getByText(text)).toBeTruthy();
   view.rerender(<Toast ach={{ ...ach, origin: "emu", globalPct: null }} />);
   expect(screen.getByText("Emulador, sem estatística global")).toBeTruthy();
+});
+it("cartão agrupado não repete o rótulo de conquista", () => {
+  const ach = {
+    id: -1,
+    gameId: 0,
+    apiName: "",
+    gameName: "Orbit",
+    name: "7 conquistas desbloqueadas",
+    description: "",
+    icon: null,
+    iconGray: null,
+    unlockedAt: 1,
+    origin: null,
+    globalPct: null,
+  };
+  render(<Toast ach={ach} />);
+  expect(screen.getByText("7 conquistas desbloqueadas")).toBeTruthy();
+  expect(screen.queryByText("Conquista desbloqueada")).toBeNull();
 });

@@ -86,8 +86,18 @@ struct Active {
     source: i64,
     start: i64,
     last: i64,
-    missing: bool,
+    /// `last` do último checkpoint gravado (`i64::MAX` = parar de gravar).
+    saved: i64,
 }
+/// Intervalo mínimo entre checkpoints de uma sessão.
+const CHECKPOINT_SECS: i64 = 30;
+/// Segundos sem ver o processo antes de encerrar a sessão. Cobre a troca launcher -> jogo (Ubisoft,
+/// EA etc. demoram) e é independente do intervalo de 5 s do tracker.
+const GRACE_SECS: i64 = 30;
+/// Sessões menores que isso são descartadas.
+const MIN_SECS: i64 = 60;
+// Nota: se o jogo rodar como administrador e o Orbit não, o Windows pode esconder o `exe()` do
+// processo; nesse caso nenhuma sessão é registrada. Rode o Orbit elevado para esses jogos.
 pub struct SessionTracker {
     dirs: Vec<GameDir>,
     active: HashMap<i64, Active>,
@@ -111,21 +121,19 @@ impl SessionTracker {
                     source,
                     start: now,
                     last: now,
-                    missing: false,
+                    saved: now,
                 }
             });
             a.last = now;
-            a.missing = false;
         }
         self.active.retain(|&game_id, a| {
             if seen.contains(&game_id) {
                 return true;
             }
-            if !a.missing {
-                a.missing = true;
+            if now - a.last < GRACE_SECS {
                 return true;
             }
-            if a.last - a.start >= 60 {
+            if a.last - a.start >= MIN_SECS {
                 events.push(TrackerEvent::Ended {
                     game_id,
                     source_id: a.source,
@@ -136,6 +144,27 @@ impl SessionTracker {
             false
         });
         events
+    }
+    /// Sessões em andamento que já valem registro: (jogo, origem, início, último visto).
+    /// No máximo a cada 30 s por sessão, e só se `last` andou.
+    pub fn checkpoints(&mut self) -> Vec<(i64, i64, i64, i64)> {
+        let mut out = vec![];
+        for (&id, a) in self.active.iter_mut() {
+            if a.last - a.start >= MIN_SECS
+                && a.saved != i64::MAX
+                && a.last - a.saved >= CHECKPOINT_SECS
+            {
+                a.saved = a.last;
+                out.push((id, a.source, a.start, a.last));
+            }
+        }
+        out
+    }
+    /// Para de gravar checkpoints dessa sessão (jogo ou origem apagados no meio dela).
+    pub fn stop_checkpoints(&mut self, game_id: i64) {
+        if let Some(a) = self.active.get_mut(&game_id) {
+            a.saved = i64::MAX;
+        }
     }
 }
 fn directories(db: &Db) -> AppResult<Vec<GameDir>> {
@@ -204,6 +233,12 @@ pub fn run_tracker(db: Arc<Db>, app: tauri::AppHandle) -> tauri::async_runtime::
                 .collect();
             let events = tracker.tick(chrono::Utc::now().timestamp(), &paths);
             use tauri::Manager;
+            for (game_id, source, start, last) in tracker.checkpoints() {
+                if let Err(e) = sessions::checkpoint(&db, game_id, Some(source), start, last) {
+                    eprintln!("Orbit: {e}");
+                    tracker.stop_checkpoints(game_id);
+                }
+            }
             *app.state::<crate::commands::Runtime>()
                 .playing
                 .lock()
@@ -221,7 +256,7 @@ pub fn run_tracker(db: Arc<Db>, app: tauri::AppHandle) -> tauri::async_runtime::
                         start,
                         end,
                     } => {
-                        if let Err(e) = sessions::insert(&db, game_id, Some(source_id), start, end)
+                        if let Err(e) = sessions::checkpoint(&db, game_id, Some(source_id), start, end)
                         {
                             eprintln!("Orbit: {e}");
                         }
@@ -338,8 +373,9 @@ mod tests {
         ));
         assert!(t.tick(90, &["c:/ação/game.exe".into()]).is_empty());
         assert!(t.tick(95, &[]).is_empty());
+        assert!(t.tick(100, &[]).is_empty());
         assert!(matches!(
-            t.tick(100, &[])[..],
+            t.tick(120, &[])[..],
             [TrackerEvent::Ended {
                 game_id: 1,
                 source_id: 2,
@@ -349,12 +385,56 @@ mod tests {
         ));
     }
     #[test]
+    fn slow_launcher_gap_of_25s_keeps_one_session() {
+        let mut t = SessionTracker::new(dirs());
+        t.tick(0, &["c:/ação/launcher.exe".into()]);
+        for now in [5, 10, 15, 20] {
+            assert!(t.tick(now, &[]).is_empty());
+        }
+        assert!(t.tick(25, &["c:/ação/game.exe".into()]).is_empty());
+        assert!(t.tick(90, &["c:/ação/game.exe".into()]).is_empty());
+        t.tick(95, &[]);
+        assert!(matches!(
+            t.tick(125, &[])[..],
+            [TrackerEvent::Ended {
+                start: 0,
+                end: 90,
+                ..
+            }]
+        ));
+    }
+    #[test]
+    fn active_sessions_are_checkpointed_after_a_minute() {
+        let mut t = SessionTracker::new(dirs());
+        let p = ["c:/ação/game.exe".into()];
+        t.tick(0, &p);
+        t.tick(30, &p);
+        assert!(t.checkpoints().is_empty());
+        t.tick(65, &p);
+        assert_eq!(t.checkpoints(), vec![(1, 2, 0, 65)]);
+    }
+    #[test]
+    fn checkpoints_are_throttled_to_every_30s_and_can_be_stopped() {
+        let mut t = SessionTracker::new(dirs());
+        let p = ["c:/ação/game.exe".into()];
+        t.tick(0, &p);
+        t.tick(65, &p);
+        assert_eq!(t.checkpoints().len(), 1);
+        t.tick(70, &p);
+        assert!(t.checkpoints().is_empty());
+        t.tick(100, &p);
+        assert_eq!(t.checkpoints(), vec![(1, 2, 0, 100)]);
+        t.tick(140, &p);
+        t.stop_checkpoints(1);
+        assert!(t.checkpoints().is_empty());
+    }
+    #[test]
     fn short_session_is_dropped() {
         let mut t = SessionTracker::new(dirs());
         t.tick(0, &["c:/ação/game.exe".into()]);
         t.tick(55, &["c:/ação/game.exe".into()]);
         t.tick(60, &[]);
-        assert!(t.tick(65, &[]).is_empty());
+        assert!(t.tick(100, &[]).is_empty());
     }
     #[test]
     fn launch_prioritizes_installed_stores() {
@@ -377,8 +457,9 @@ INSERT INTO sources(game_id,kind,store_id,launch_uri) VALUES(1,'epic','foo','com
         t.tick(5, &[]);
         assert!(t.tick(60, &p).is_empty());
         t.tick(65, &[]);
+        assert!(t.tick(70, &[]).is_empty());
         assert!(matches!(
-            t.tick(70, &[])[..],
+            t.tick(90, &[])[..],
             [TrackerEvent::Ended {
                 start: 0,
                 end: 60,

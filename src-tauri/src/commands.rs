@@ -251,15 +251,15 @@ fn home_data(db: &Db) -> AppResult<Value> {
         "recent": views(db, achievements::recent(db, 10, None)?)?
     }))
 }
-#[tauri::command]
+#[tauri::command(async)]
 pub fn home(state: App) -> AppResult<Value> {
     home_data(&state.db)
 }
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_games(state: App, filter: Filter) -> AppResult<Vec<GameCard>> {
     cards(&state.db, filter)
 }
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_game(state: App, id: i64) -> AppResult<Value> {
     detail(&state.db, id)
 }
@@ -269,24 +269,15 @@ fn field<T: serde::de::DeserializeOwned>(patch: &Value, key: &str) -> AppResult<
         .map(|v| serde_json::from_value(v.clone()).map_err(err))
         .transpose()
 }
-#[tauri::command]
+#[tauri::command(async)]
 pub fn update_game(state: App, id: i64, patch: Value) -> AppResult<()> {
     update_game_inner(&state.db, id, patch)
 }
 fn update_game_inner(db: &Db, id: i64, patch: Value) -> AppResult<()> {
     let fav: Option<Option<i64>> = field(&patch, "favoriteRank")?;
-    if let Some(Some(rank)) = fav {
-        db.conn().execute(
-            "UPDATE games SET favorite_rank = NULL WHERE favorite_rank = ?1 AND id != ?2",
-            rusqlite::params![rank, id],
-        )?;
-    }
     let exe: Option<String> = field(&patch, "exePath")?;
     let source_id: Option<i64> = field(&patch, "sourceId")?;
-    games::update(
-        db,
-        id,
-        &games::GamePatch {
+    let gp = games::GamePatch {
             name: field(&patch, "name")?,
             steam_appid: field(&patch, "steamAppid")?,
             cover: field(&patch, "cover")?,
@@ -296,8 +287,36 @@ fn update_game_inner(db: &Db, id: i64, patch: Value) -> AppResult<()> {
             finished: field(&patch, "finished")?,
             rating: field(&patch, "rating")?,
             favorite_rank: fav,
-        },
-    )?;
+        };
+    // Quem tinha a posição só a perde se a atualização der certo.
+    let mut displaced = None;
+    if let Some(Some(rank)) = fav {
+        displaced = db
+            .conn()
+            .query_row(
+                "SELECT id FROM games WHERE favorite_rank = ?1 AND id != ?2",
+                rusqlite::params![rank, id],
+                |r| r.get::<_, i64>(0),
+            )
+            .ok()
+            .map(|other| (other, rank));
+        if let Some((other, _)) = displaced {
+            db.conn().execute(
+                "UPDATE games SET favorite_rank = NULL WHERE id = ?1",
+                rusqlite::params![other],
+            )?;
+        }
+    }
+    let updated = games::update(db, id, &gp);
+    if let Err(e) = updated {
+        if let Some((other, rank)) = displaced {
+            let _ = db.conn().execute(
+                "UPDATE games SET favorite_rank = ?2 WHERE id = ?1",
+                rusqlite::params![other, rank],
+            );
+        }
+        return Err(e);
+    }
     if let Some(exe_path) = exe {
         let p = Path::new(&exe_path);
         if !p
@@ -337,19 +356,19 @@ fn update_game_inner(db: &Db, id: i64, patch: Value) -> AppResult<()> {
     }
     Ok(())
 }
-#[tauri::command]
+#[tauri::command(async)]
 pub fn split_source(state: App, source_id: i64) -> AppResult<i64> {
     merge::split(&state.db, source_id)
 }
-#[tauri::command]
+#[tauri::command(async)]
 pub fn launch_game(state: App, id: i64) -> AppResult<()> {
     tracker::launch(&state.db, id)
 }
-#[tauri::command]
+#[tauri::command(async)]
 pub fn install_game(state: App, id: i64) -> AppResult<()> {
     tracker::install(&state.db, id)
 }
-#[tauri::command]
+#[tauri::command(async)]
 pub fn recent_unlocks(
     state: App,
     limit: i64,
@@ -360,7 +379,7 @@ pub fn recent_unlocks(
         achievements::recent(&state.db, limit, origin.as_deref())?,
     )
 }
-#[tauri::command]
+#[tauri::command(async)]
 pub fn unlock_timeline(state: App, origin: Option<String>) -> AppResult<Vec<AchievementView>> {
     recent_unlocks(state, -1, origin)
 }
@@ -375,10 +394,8 @@ pub struct SessionView {
     pub minutes: i64,
 }
 fn recent_sessions_inner(db: &Db, limit: usize) -> AppResult<Vec<SessionView>> {
-    let mut rows = sessions::between(db, 0, i64::MAX)?;
-    rows.reverse();
-    rows.truncate(limit);
-    rows.into_iter()
+    sessions::recent(db, limit)?
+        .into_iter()
         .map(|s| {
             Ok(SessionView {
                 id: s.id,
@@ -391,7 +408,7 @@ fn recent_sessions_inner(db: &Db, limit: usize) -> AppResult<Vec<SessionView>> {
         })
         .collect()
 }
-#[tauri::command]
+#[tauri::command(async)]
 pub fn recent_sessions(state: App, limit: Option<usize>) -> AppResult<Vec<SessionView>> {
     recent_sessions_inner(&state.db, limit.unwrap_or(100))
 }
@@ -439,7 +456,7 @@ async fn seed_profile_public(db: &Db, public: &SteamPublic, id: &str) -> AppResu
     }
     Ok(())
 }
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_profile(state: App) -> AppResult<Value> {
     let db = &state.db;
     let today = Local::now().date_naive();
@@ -486,7 +503,7 @@ pub fn get_profile(state: App) -> AppResult<Value> {
         "setup": p.setup, "activity90": stats::activity(db, today - Duration::days(89), today)?
     }))
 }
-#[tauri::command]
+#[tauri::command(async)]
 pub fn update_profile(state: App, patch: Value) -> AppResult<()> {
     let db = &state.db;
     profile::update(
@@ -503,11 +520,11 @@ pub fn update_profile(state: App, patch: Value) -> AppResult<()> {
     }
     Ok(())
 }
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_setup(state: App, items: Vec<profile::SetupItem>) -> AppResult<()> {
     profile::set_setup(&state.db, &items)
 }
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_stats(state: App) -> AppResult<Value> {
     let db = &state.db;
     let year = Local::now().year();
@@ -530,7 +547,7 @@ pub fn get_stats(state: App) -> AppResult<Value> {
         .collect::<Vec<_>>());
     Ok(v)
 }
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_settings(state: App) -> AppResult<Settings> {
     prefs(&state.db)
 }
@@ -614,7 +631,7 @@ fn steam() -> AppResult<Option<SteamApi>> {
     Ok(secrets::get(SecretKey::SteamApiKey)?
         .map(|key| SteamApi::new("https://api.steampowered.com", key)))
 }
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_secret(key: String, value: String) -> AppResult<()> {
     let key = match key.as_str() {
         "steamApiKey" => SecretKey::SteamApiKey,
@@ -655,7 +672,7 @@ fn steam_status_detail(
     };
     json!({"kind":"steam","state":state,"detail":detail,"count":count,"hasKey":key})
 }
-#[tauri::command]
+#[tauri::command(async)]
 pub fn account_status(state: App) -> AppResult<Vec<Value>> {
     let db = &state.db;
     let count =
@@ -718,13 +735,27 @@ pub fn watch_paths(db: &Db) -> AppResult<Vec<std::path::PathBuf>> {
         .map(|f| f.path.into())
         .collect())
 }
+/// Erro de uma pasta fica no observador (aparece em `list_folders`) e não faz a ação, já salva, falhar.
 fn reload(state: &Runtime) -> AppResult<()> {
-    if let Some(w) = state.watcher.lock().unwrap().as_mut() {
-        w.set_folders(watch_paths(&state.db)?)?;
+    if let Some(w) = state.watcher.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        w.set_folders(watch_paths(&state.db)?);
     }
     Ok(())
 }
-#[tauri::command]
+fn watch_summary(count: usize, error: Option<&str>) -> String {
+    error.map_or_else(|| format!("{count} arquivos"), String::from)
+}
+/// Uma pasta com erro de leitura mostra o aviso na própria linha, sem esconder as outras.
+fn folder_summary(count: AppResult<usize>, noun: &str) -> String {
+    match count {
+        Ok(n) => format!("{n} {noun}"),
+        Err(e) => {
+            eprintln!("Orbit: {e}");
+            "Não foi possível ler a pasta".into()
+        }
+    }
+}
+#[tauri::command(async)]
 pub fn list_folders(state: App) -> AppResult<Vec<Value>> {
     let mut list = vec![];
     for kind in ["games", "achievements"] {
@@ -735,9 +766,11 @@ pub fn list_folders(state: App) -> AppResult<Vec<Value>> {
             } else if !path.is_dir() {
                 "Pasta indisponível".into()
             } else if kind == "games" {
-                format!("{} jogos", scan::scan_games_folder(path)?.len())
+                folder_summary(scan::scan_games_folder(path).map(|g| g.len()), "jogos")
             } else {
-                format!("{} arquivos", emu::discover(path).len())
+                let watcher = state.watcher.lock().unwrap_or_else(|e| e.into_inner());
+                let error = watcher.as_ref().and_then(|w| w.error_for(path));
+                watch_summary(emu::discover(path).len(), error)
             };
             list.push(
                 json!({"id":f.id,"kind":kind,"path":f.path,"enabled":f.enabled,"summary":summary}),
@@ -746,7 +779,7 @@ pub fn list_folders(state: App) -> AppResult<Vec<Value>> {
     }
     Ok(list)
 }
-#[tauri::command]
+#[tauri::command(async)]
 pub fn add_folder(state: App, kind: String, path: String) -> AppResult<i64> {
     if !Path::new(&path).is_dir() {
         return Err(err("Pasta indisponível"));
@@ -755,12 +788,12 @@ pub fn add_folder(state: App, kind: String, path: String) -> AppResult<i64> {
     reload(&state)?;
     Ok(id)
 }
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_folder_enabled(state: App, id: i64, enabled: bool) -> AppResult<()> {
     folders::set_enabled(&state.db, id, enabled)?;
     reload(&state)
 }
-#[tauri::command]
+#[tauri::command(async)]
 pub fn remove_folder(state: App, id: i64) -> AppResult<()> {
     folders::remove(&state.db, id)?;
     settings::set(&state.db, &format!("baseline:{id}"), &false)?;
@@ -817,7 +850,7 @@ pub struct ManualGame {
     appid: Option<u32>,
     achievements_dir: Option<String>,
 }
-#[tauri::command]
+#[tauri::command(async)]
 pub fn add_manual_game(state: App, game: ManualGame) -> AppResult<i64> {
     let dir = parent(&game.exe_path)?;
     if game.name.trim().is_empty() {
@@ -903,7 +936,7 @@ pub async fn pick_image(
     std::fs::copy(src, &dest)?;
     Ok(Some(dest.display().to_string()))
 }
-#[tauri::command]
+#[tauri::command(async)]
 pub fn test_toast(app: AppHandle, state: App) -> AppResult<()> {
     let a = stats::rarest_unlocked(&state.db, 1)?
         .pop()
@@ -912,7 +945,7 @@ pub fn test_toast(app: AppHandle, state: App) -> AppResult<()> {
         .unwrap_or_else(toast::example);
     toast::show(&app, &a, &prefs(&state.db)?)
 }
-#[tauri::command]
+#[tauri::command(async)]
 pub fn detect_steam(app: AppHandle) -> Value {
     let steam_dir = steam_local::find_steam_dir();
     let images_dir = app.path().app_data_dir().ok().map(|d| d.join("images"));
@@ -1209,6 +1242,31 @@ mod tests {
         games::upsert_source(&db, &scan).unwrap();
         let src = &games::sources_of(&db, a).unwrap()[0];
         assert_eq!(src.exe_path.as_deref(), Some("D:\\Jogos\\A\\bin\\real.exe"));
+    }
+    #[test]
+    fn failed_update_keeps_the_previous_favorite() {
+        let db = Db::open_in_memory().unwrap();
+        games::upsert_source(&db, &games::NewSource::new("manual", "a", "Jogo A")).unwrap();
+        let a = games::list(&db, &games::GameFilter::default()).unwrap()[0].id;
+        update_game_inner(&db, a, json!({"favoriteRank": 1})).unwrap();
+        assert!(update_game_inner(&db, 9999, json!({"favoriteRank": 1})).is_err());
+        assert_eq!(games::get(&db, a).unwrap().favorite_rank, Some(1));
+    }
+    #[test]
+    fn achievements_folder_shows_the_watcher_error() {
+        assert_eq!(watch_summary(4, None), "4 arquivos");
+        assert_eq!(
+            watch_summary(4, Some("Erro ao observar pasta")),
+            "Erro ao observar pasta"
+        );
+    }
+    #[test]
+    fn folder_summary_survives_a_scan_error() {
+        assert_eq!(folder_summary(Ok(3), "jogos"), "3 jogos");
+        assert_eq!(
+            folder_summary(Err(err("x")), "jogos"),
+            "Não foi possível ler a pasta"
+        );
     }
     #[test]
     fn recent_sessions_returns_newest_first_with_game_name() {
