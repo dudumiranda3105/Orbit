@@ -87,8 +87,17 @@ pub struct AchievementView {
     pub global_pct: Option<f64>,
     pub unlocked_at: Option<i64>,
     pub origin: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub game_unlocked: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub game_total: Option<i64>,
 }
 pub fn view(db: &Db, a: AchRow) -> AppResult<AchievementView> {
+    let (total, unlocked): (i64, i64) = db.conn().query_row(
+        "SELECT count(a.id), count(u.achievement_id) FROM achievements a LEFT JOIN unlocks u ON a.id=u.achievement_id WHERE a.game_id=?1",
+        [a.game_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
     Ok(AchievementView {
         count: 1,
         id: a.id,
@@ -106,6 +115,8 @@ pub fn view(db: &Db, a: AchRow) -> AppResult<AchievementView> {
         },
         unlocked_at: a.unlocked_at,
         origin: a.origin,
+        game_unlocked: (total > 0).then_some(unlocked),
+        game_total: (total > 0).then_some(total),
     })
 }
 fn views(db: &Db, items: Vec<AchRow>) -> AppResult<Vec<AchievementView>> {
@@ -239,12 +250,13 @@ fn home_data(db: &Db) -> AppResult<Value> {
     let today = Local::now().date_naive();
     let mut list = cards(db, Filter::default())?;
     let hero = list.first().map(|g| detail(db, g.id)).transpose()?;
+    let completed: Vec<GameCard> = list.iter().filter(|g| g.complete).cloned().collect();
     list.retain(|g| g.minutes > 0 || g.last_played.is_some());
     list.truncate(12);
     let p = profile::get(db)?;
     let t = stats::totals(db)?;
     Ok(json!({
-        "hero": hero, "continueList": list,
+        "hero": hero, "continueList": list, "completed": completed,
         "card": {
             "name": p.name, "avatar": p.avatar,
             "yearMinutes": stats::year_minutes(db, today.year())?,
@@ -1498,5 +1510,74 @@ mod tests {
                 .is_err()
         );
         assert_eq!(games::get(&db, 1).unwrap().name, "Original");
+    }
+
+    #[test]
+    fn home_data_includes_completed_games_and_empty_when_none() {
+        let db = Db::open_in_memory().unwrap();
+        games::upsert_source(&db, &games::NewSource::new("steam", "10", "Incompleto")).unwrap();
+        games::upsert_source(&db, &games::NewSource::new("steam", "20", "Completo A")).unwrap();
+        games::upsert_source(&db, &games::NewSource::new("steam", "30", "Completo B")).unwrap();
+        db.conn()
+            .execute_batch(
+                "INSERT INTO achievements(id, game_id, api_name, name) VALUES
+                    (1, 1, 'a1', 'A1'),
+                    (2, 1, 'a2', 'A2'),
+                    (3, 2, 'b1', 'B1'),
+                    (4, 3, 'c1', 'C1');
+                 INSERT INTO unlocks(achievement_id, unlocked_at, origin, notified) VALUES
+                    (1, 100, 'steam', 1);",
+            )
+            .unwrap();
+
+        // Nenhum jogo 100% ainda
+        let initial = home_data(&db).unwrap();
+        assert_eq!(initial["completed"], json!([]));
+
+        // Completa jogos 2 e 3, com lastPlayed maior no 3 para verificar a ordem
+        settings::set(&db, "steamLastPlayed:20", &100_i64).unwrap();
+        settings::set(&db, "steamLastPlayed:30", &500_i64).unwrap();
+        db.conn()
+            .execute_batch(
+                "INSERT INTO unlocks(achievement_id, unlocked_at, origin, notified) VALUES
+                    (3, 200, 'steam', 1),
+                    (4, 300, 'steam', 1);",
+            )
+            .unwrap();
+
+        let after = home_data(&db).unwrap();
+        let completed = after["completed"].as_array().unwrap();
+        assert_eq!(completed.len(), 2);
+        assert_eq!(completed[0]["name"], "Completo B");
+        assert_eq!(completed[0]["complete"], true);
+        assert_eq!(completed[1]["name"], "Completo A");
+        assert_eq!(completed[1]["complete"], true);
+    }
+
+    #[test]
+    fn view_populates_game_unlocked_and_total() {
+        let db = Db::open_in_memory().unwrap();
+        games::upsert_source(&db, &games::NewSource::new("steam", "526870", "Satisfactory"))
+            .unwrap();
+        db.conn()
+            .execute_batch(
+                "INSERT INTO achievements(id, game_id, api_name, name) VALUES
+                    (1, 1, 'A1', 'Primeira'),
+                    (2, 1, 'A2', 'Segunda'),
+                    (3, 1, 'A3', 'Terceira');
+                 INSERT INTO unlocks(achievement_id, unlocked_at, origin, notified) VALUES
+                    (1, 100, 'steam', 1),
+                    (2, 200, 'steam', 1);",
+            )
+            .unwrap();
+
+        let rows = achievements::for_game(&db, 1).unwrap();
+        let v = view(&db, rows.into_iter().next().unwrap()).unwrap();
+        assert_eq!(v.game_unlocked, Some(2));
+        assert_eq!(v.game_total, Some(3));
+
+        let serialized = json!(v);
+        assert_eq!(serialized["gameUnlocked"], 2);
+        assert_eq!(serialized["gameTotal"], 3);
     }
 }

@@ -20,6 +20,8 @@ pub fn example() -> AchievementView {
         global_pct: Some(4.1),
         unlocked_at: Some(chrono::Utc::now().timestamp()),
         origin: Some("steam".into()),
+        game_unlocked: Some(27),
+        game_total: Some(44),
     }
 }
 /// Aviso único para um lote grande de desbloqueios (`id` -1 marca o aviso agrupado).
@@ -33,6 +35,8 @@ pub fn grouped(game_name: &str, count: usize) -> AchievementView {
         origin: None,
         global_pct: None,
         unlocked_at: Some(chrono::Utc::now().timestamp()),
+        game_unlocked: None,
+        game_total: None,
         ..example()
     }
 }
@@ -157,13 +161,13 @@ fn present(app: &AppHandle, ach: &AchievementView, s: &Settings) -> AppResult<()
             + if s.notify_position == "bottom-left" {
                 (24. * scale).round() as i32
             } else {
-                area.size.width as i32 - (404. * scale).round() as i32
+                area.size.width as i32 - (424. * scale).round() as i32
             };
         let y = area.position.y
             + if s.notify_position == "top-right" {
                 (24. * scale).round() as i32
             } else {
-                area.size.height as i32 - (120. * scale).round() as i32
+                area.size.height as i32 - (188. * scale).round() as i32
             };
         win.set_position(PhysicalPosition::new(x, y)).map_err(err)?;
         win.set_ignore_cursor_events(true).map_err(err)?;
@@ -230,5 +234,14 @@ mod tests {
             queue.cards.back().unwrap().0.name,
             "11 conquistas desbloqueadas"
         );
+    }
+    #[test]
+    fn example_has_progress_and_grouped_omits_progress() {
+        let ex = example();
+        assert_eq!(ex.game_unlocked, Some(27));
+        assert_eq!(ex.game_total, Some(44));
+        let gr = grouped("Jogo", 7);
+        assert_eq!(gr.game_unlocked, None);
+        assert_eq!(gr.game_total, None);
     }
 }
