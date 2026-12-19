@@ -41,6 +41,8 @@ export interface AchievementView {
   globalPct: number | null;
   unlockedAt: number | null;
   origin: "steam" | "gog" | "emu" | null;
+  gameUnlocked?: number | null;
+  gameTotal?: number | null;
 }
 export interface SourceView {
   id: number;
@@ -72,6 +74,7 @@ export interface ActivityDay {
 export interface HomeView {
   hero: GameDetail | null;
   continueList: GameCard[];
+  completed?: GameCard[];
   card: {
     name: string;
     avatar: string | null;
