@@ -10,12 +10,32 @@ create table if not exists public.profiles (
 alter table public.profiles enable row level security;
 -- Políticas permissivas são somadas. Não instalar sobre regras desconhecidas.
 do $$
+declare
+  own_expr constant text := '(( SELECT auth.uid() AS uid) = id)';
 begin
-  if exists (select from pg_policies where schemaname='public' and tablename='profiles'
-             and policyname not in ('orbit_read_self','orbit_update_self')) then
+  if exists (
+    select from pg_policies
+    where schemaname='public' and tablename='profiles'
+      and policyname not in ('orbit_read_self','orbit_update_self')
+      and (
+        permissive <> 'PERMISSIVE' or roles <> array['authenticated']::name[]
+        or (policyname, cmd) not in (
+          ('profiles_select_own','SELECT'),
+          ('profiles_insert_own','INSERT'),
+          ('profiles_update_own','UPDATE')
+        )
+        or qual is distinct from (case when cmd <> 'INSERT' then own_expr end)
+        or with_check is distinct from (case when cmd <> 'SELECT' then own_expr end)
+      )
+  ) then
     raise exception 'Revise as políticas existentes de profiles antes de prosseguir';
   end if;
 end $$;
+
+-- Substitui apenas as regras antigas conferidas acima. O gatilho cria o perfil.
+drop policy if exists profiles_select_own on public.profiles;
+drop policy if exists profiles_insert_own on public.profiles;
+drop policy if exists profiles_update_own on public.profiles;
 
 revoke all on public.profiles from public, anon, authenticated;
 grant select, update (username, bio) on public.profiles to authenticated;

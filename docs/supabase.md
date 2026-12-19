@@ -2,6 +2,8 @@
 
 ## Aplicar no painel
 
+As políticas antigas `profiles_select_own`, `profiles_insert_own` e `profiles_update_own` são substituídas se corresponderem às regras de acesso ao próprio perfil verificadas no SQL. O cliente perde o INSERT direto. Confira se outros aplicativos dependem dele antes de aplicar. O gatilho cria os perfis e o Orbit usa PATCH para editar.
+
 1. Abra o projeto correto no Supabase. Se já houver uma tabela profiles, confira as colunas, as restrições e os gatilhos antes de continuar. Faça um backup. A migração não converte tabelas antigas de formato diferente.
 2. Entre em SQL Editor, escolha New query e cole o conteúdo inteiro de [0001_profiles.sql](../supabase/migrations/0001_profiles.sql).
 3. Clique em Run uma vez. Se aparecer um erro sobre políticas existentes, revise as regras antes de tentar de novo. Não apague políticas sem entender quem depende delas.
