@@ -61,3 +61,21 @@ O usuário achou a primeira versão com "cara de IA" e pediu um redesenho comple
 - Perfil sem nível, sem selo e sem moldura na foto. Protótipo atual: `prototipo-v3.html`.
 - RetroAchievements e conquistas da Epic ficam para depois da v1.
 - Documento de design oficial: `docs/superpowers/specs/2026-12-18-orbit-design.md`.
+
+## Identidade (19/12/2026)
+
+Modelos em `.superpowers/brainstorm/1429-1797700272/content/`.
+
+- Home: versão A (`i-a-orbita.html`). O banner traz um buraco negro do jogo: as conquistas desbloqueadas espiralam pra perto do horizonte e as que faltam orbitam longe. O número X/Y fica dentro do buraco.
+- Cada capa tem um anelzinho inclinado (o anel da logo) mostrando o progresso. Jogo 100% vira "órbita fechada", com o anel atravessando a capa.
+- Perfil novo (`i-perfil-2.html`), com os dados reais do usuário:
+  - banner grande à direita;
+  - 497 h em destaque e os outros números menores, sem caixinhas;
+  - bio clicável embaixo do nome;
+  - abas em botões que ficam presas no topo;
+  - "Jogando agora" com a régua de conquistas;
+  - favoritos vazios sugerindo os mais jogados;
+  - "Onde estão suas conquistas";
+  - convite pro Setup.
+- Foto do perfil: moldura "Horizonte", uma borda de luz na cor de destaque girando devagar em volta da foto redonda. Nada passa por cima do rosto. Isso substitui a regra anterior de "sem moldura na foto".
+- Cor de destaque padrão continua o roxo escuro (#7b5cd6).
