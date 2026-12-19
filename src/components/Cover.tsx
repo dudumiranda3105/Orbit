@@ -1,10 +1,10 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { ImageSquare, Trophy } from "@phosphor-icons/react";
+import { ImageSquare } from "@phosphor-icons/react";
 import { type GameCard, pickImage, updateGame } from "../lib/api";
 import { formatHours } from "../lib/format";
 import { media } from "../lib/media";
-import { SourceIcon } from "./SourceIcon";
+import { ProgressRing } from "./ProgressRing";
 
 function extractSteamAppId(g: GameCard): number | null {
   if (g.steamAppid) return g.steamAppid;
@@ -85,21 +85,26 @@ export function Cover({
             />
           </Link>
         )}
-        {g.complete && (
-          <span className="badge">
-            <Trophy size={14} weight="fill" />
-            100%
-          </span>
-        )}
       </div>
       <Link className="t" to={"/jogo/" + g.id} title={g.name}>
         {g.name}
       </Link>
-      <div className="s">
-        {g.sources.map((kind) => (
-          <SourceIcon key={kind} kind={kind} size={16} />
-        ))}
-        {formatHours(g.minutes)} · {g.unlocked}/{g.total}
+      <div className="meta">
+        {g.total > 0 ? (
+          <>
+            <ProgressRing progress={g.unlocked / g.total} />
+            {g.complete || g.unlocked >= g.total ? (
+              <span className="full">Órbita fechada</span>
+            ) : (
+              <span>
+                {g.unlocked}/{g.total}
+              </span>
+            )}
+            <span>{formatHours(g.minutes)}</span>
+          </>
+        ) : (
+          <span>{formatHours(g.minutes)}</span>
+        )}
       </div>
       {error && <small role="alert">{error}</small>}
     </article>

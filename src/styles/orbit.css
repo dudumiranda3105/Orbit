@@ -397,6 +397,22 @@ h2 {
   margin-top: 2px;
   font-variant-numeric: tabular-nums;
 }
+.c .meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  color: var(--mute);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.c .meta svg {
+  flex: none;
+}
+.c .meta .full {
+  color: var(--accent-text);
+  font-weight: 500;
+}
 
 /* ---------- cartões ---------- */
 .card {

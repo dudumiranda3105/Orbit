@@ -21,7 +21,7 @@ it("distingue conclusão e bloqueio", () => {
   render(
     <MemoryRouter>
       <Cover game={game} />
-      <Cover game={{ ...game, complete: false, cover: "a" }} />
+      <Cover game={{ ...game, complete: false, unlocked: 0, cover: "a" }} />
       <AchievementRow
         ach={{
           id: 1,
@@ -39,7 +39,7 @@ it("distingue conclusão e bloqueio", () => {
       />
     </MemoryRouter>,
   );
-  expect(screen.getAllByText("100%")).toHaveLength(1);
+  expect(screen.getAllByText("Órbita fechada")).toHaveLength(1);
   expect(screen.getByText("Sem capa, escolher imagem")).toBeTruthy();
   expect(screen.getByLabelText("Bloqueada")).toBeTruthy();
 });
