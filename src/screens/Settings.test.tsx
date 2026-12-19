@@ -331,3 +331,14 @@ it("desvincula a conta após confirmação e permite escolher outra", async () =
     expect(invoke).toHaveBeenCalledWith("unlink_steam_account");
   } finally {confirm.mockRestore()}
 });
+
+it("oculta a configuração inicial fora do desenvolvimento", async () => {
+  vi.stubEnv("DEV", false);
+  try {
+    setup();
+    await screen.findByText("Conectado como iSoft, 31 jogos");
+    expect(screen.queryByRole("button", { name: "Testar configuração inicial" })).toBeNull();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});

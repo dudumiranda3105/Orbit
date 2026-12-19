@@ -490,13 +490,15 @@ export function Settings() {
                 </span>
               </div>
               <div className="opt-actions">
-                <button
-                  type="button"
-                  className="btn soft sm"
-                  onClick={() => navigate("/entrar?etapa=conectar")}
-                >
-                  Testar configuração inicial
-                </button>
+                {import.meta.env.DEV && (
+                  <button
+                    type="button"
+                    className="btn soft sm"
+                    onClick={() => navigate("/entrar?etapa=conectar")}
+                  >
+                    Testar configuração inicial
+                  </button>
+                )}
                 {cloudSession ? (
                   <button
                     type="button"
