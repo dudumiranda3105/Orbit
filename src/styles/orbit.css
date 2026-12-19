@@ -2343,7 +2343,7 @@ code {
     padding: 18px;
   }
   .ar {
-    grid-template-columns: 48px 1fr;
+    grid-template-columns: 48px minmax(0, 1fr);
     gap: 12px;
   }
   .ar .r {

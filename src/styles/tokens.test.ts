@@ -37,3 +37,8 @@ describe("tokens.css", () => {
     }
   });
 });
+
+it("permite encolher a coluna de conquistas em janelas estreitas", () => {
+  const orbit = readFileSync(resolve(__dirname, "orbit.css"), "utf8").replace(/\s+/g, "");
+  expect(orbit).toContain(".ar{grid-template-columns:48pxminmax(0,1fr)");
+});

@@ -74,6 +74,8 @@ pub fn prefs(db: &Db) -> AppResult<Settings> {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AchievementView {
+    #[serde(skip)]
+    pub count: usize,
     pub id: i64,
     pub game_id: i64,
     pub game_name: String,
@@ -88,6 +90,7 @@ pub struct AchievementView {
 }
 pub fn view(db: &Db, a: AchRow) -> AppResult<AchievementView> {
     Ok(AchievementView {
+        count: 1,
         id: a.id,
         game_id: a.game_id,
         game_name: games::get(db, a.game_id)?.name,
@@ -276,6 +279,16 @@ pub fn update_game(state: App, id: i64, patch: Value) -> AppResult<()> {
 fn update_game_inner(db: &Db, id: i64, patch: Value) -> AppResult<()> {
     let fav: Option<Option<i64>> = field(&patch, "favoriteRank")?;
     let exe: Option<String> = field(&patch, "exePath")?;
+    if let Some(exe_path) = &exe {
+        let p = Path::new(exe_path);
+        if !p.is_absolute()
+            || !p
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+        {
+            return Err(err("Selecione um executável válido"));
+        }
+    }
     let source_id: Option<i64> = field(&patch, "sourceId")?;
     let gp = games::GamePatch {
         name: field(&patch, "name")?,
@@ -319,12 +332,6 @@ fn update_game_inner(db: &Db, id: i64, patch: Value) -> AppResult<()> {
     }
     if let Some(exe_path) = exe {
         let p = Path::new(&exe_path);
-        if !p
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-        {
-            return Err(err("Selecione um executável válido"));
-        }
         let dir = p
             .parent()
             .map(|d| d.display().to_string())
@@ -1481,5 +1488,15 @@ mod tests {
 
         let id = ensure_local_steam_id(&db, Some(&steam_dir)).unwrap();
         assert_eq!(id, None);
+    }
+    #[test]
+    fn regression_bad_exe_does_not_rename_game() {
+        let db = Db::open_in_memory().unwrap();
+        games::upsert_source(&db, &games::NewSource::new("manual", "x", "Original")).unwrap();
+        assert!(
+            update_game_inner(&db, 1, json!({"name":"Novo","exePath":"C:/Games/file.txt"}))
+                .is_err()
+        );
+        assert_eq!(games::get(&db, 1).unwrap().name, "Original");
     }
 }

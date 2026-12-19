@@ -131,7 +131,14 @@ pub fn deliver(
         }
     }
     for (game_id, ids) in by_game {
-        let rows: Vec<_> = achievements::for_game(db, game_id)?
+        let rows = match achievements::for_game(db, game_id) {
+            Ok(rows) => rows,
+            Err(e) => {
+                eprintln!("Orbit: falha ao ler conquistas do jogo {game_id}: {e}");
+                continue;
+            }
+        };
+        let rows: Vec<_> = rows
             .into_iter()
             .filter(|a| ids.contains(&a.id) && !a.notified)
             .collect();
@@ -477,5 +484,17 @@ mod tests {
         assert!(saves
             .iter()
             .any(|s| s.appid == 2 && s.emulator == emu::Emulator::Rune));
+    }
+    #[test]
+    fn regression_bad_achievement_row_does_not_stop_batch() {
+        let (db,_r,mut events)=five_unlocks();
+        db.conn().execute_batch("UPDATE achievements SET name=x'FF';
+            INSERT INTO games(id,name,norm_name) VALUES(900,'Outro','outro');
+            INSERT INTO achievements(id,game_id,api_name,name) VALUES(900,900,'z','z');
+            INSERT INTO unlocks VALUES(900,1,'emu',0);").unwrap();
+        events.push(NewUnlock{game_id:900,achievement_id:900});
+        let mut shown=0;
+        deliver(&db,events,|_|{shown+=1;Ok(())}).unwrap();
+        assert_eq!(shown,1);
     }
 }

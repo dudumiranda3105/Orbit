@@ -66,10 +66,12 @@ function sortAchievements(list: AchievementView[], sort: AchSort) {
 }
 
 /** Encurta o caminho no meio, mantendo o disco e as duas últimas pastas. */
-function shortPath(p: string) {
+export function shortPath(p: string) {
   const parts = p.split(/[\\/]/).filter(Boolean);
   if (p.length <= 32 || parts.length < 4) return p;
-  return parts[0] + "\\…\\" + parts.slice(-2).join("\\");
+  const separator = p.match(/[\\/]/)?.[0] ?? "\\";
+  const root = p.match(/^[\\/]{1,2}/)?.[0] ?? "";
+  return root + [parts[0], "…", ...parts.slice(-2)].join(separator);
 }
 export function GameDetail() {
   const id = Number(useParams().id);

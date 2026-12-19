@@ -63,6 +63,9 @@ if (host) {
     if (play) void new Audio(sound).play().catch(() => {});
   };
   if (isTauri()) {
+    void listen("toast-sound", () => {
+      void new Audio(sound).play().catch(() => {});
+    });
     void listen<Notice>("toast-show", ({ payload }) => show(payload));
   } else if (import.meta.env.DEV) {
     show({

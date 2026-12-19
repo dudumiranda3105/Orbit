@@ -266,3 +266,9 @@ it("dois 401 simultâneos rotacionam o refresh token uma só vez", async () => {
     .mock.calls.filter((c) => String(c[0]).includes("refresh_token")).length;
   expect(refreshCalls).toBe(1);
 });
+
+it.each([true,false])("sessão sem refreshToken expirada ou recusada (%s)", async (expired) => {
+  putSession({ expiresAt: now() + (expired ? -10 : 500), refreshToken: "" });
+  vi.mocked(fetch).mockResolvedValue(json({},401));
+  expect((await saveCloudProfile({ bio: "oi" })).error).toContain("sessão venceu");
+});

@@ -10,6 +10,7 @@ pub fn example() -> AchievementView {
     AchievementView {
         id: 0,
         game_id: 0,
+        count: 1,
         game_name: "Orbit".into(),
         name: "Primeira órbita".into(),
         api_name: "ORBIT".into(),
@@ -25,6 +26,7 @@ pub fn example() -> AchievementView {
 pub fn grouped(game_name: &str, count: usize) -> AchievementView {
     AchievementView {
         id: -1,
+        count,
         game_name: game_name.into(),
         name: format!("{count} conquistas desbloqueadas"),
         api_name: String::new(),
@@ -68,17 +70,35 @@ fn visible(win: &tauri::WebviewWindow, show: bool, token: u64) -> AppResult<()> 
     .map_err(err)
 }
 const CARD_SECS: u64 = 6;
-static NEXT_FREE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
-/// Quanto esperar para exibir um cartão sem cobrir o anterior; reserva o próximo espaço livre.
-fn schedule(
-    free: &mut std::time::Instant,
-    now: std::time::Instant,
-    card: std::time::Duration,
-) -> std::time::Duration {
-    let start = (*free).max(now);
-    *free = start + card;
-    start - now
+#[derive(Default)]
+struct CardQueue {
+    cards: std::collections::VecDeque<(AchievementView, Settings)>,
+    running: bool,
 }
+impl CardQueue {
+    fn push(&mut self, a: &AchievementView, s: &Settings) -> bool {
+        if !s.notify_card {
+            return false;
+        }
+        if self.cards.len() >= 10 {
+            if let Some((last, _)) = self.cards.back_mut() {
+                *last = grouped("Orbit", last.count.saturating_add(a.count));
+            }
+        } else {
+            self.cards.push_back((a.clone(), s.clone()));
+        }
+        !std::mem::replace(&mut self.running, true)
+    }
+    fn next(&mut self) -> Option<(AchievementView, Settings)> {
+        let item = self.cards.pop_front();
+        if item.is_none() {
+            self.running = false
+        }
+        item
+    }
+}
+static QUEUE: std::sync::LazyLock<std::sync::Mutex<CardQueue>> =
+    std::sync::LazyLock::new(Default::default);
 pub fn show(app: &AppHandle, ach: &AchievementView, s: &Settings) -> AppResult<()> {
     if s.notify_windows {
         if let Err(e) = app
@@ -99,27 +119,26 @@ pub fn show(app: &AppHandle, ach: &AchievementView, s: &Settings) -> AppResult<(
             eprintln!("Orbit: {e}");
         }
     }
-    if !s.notify_card && !s.notify_sound {
+    if !s.notify_card {
+        if s.notify_sound {
+            app.emit_to("toast", "toast-sound", ()).map_err(err)?;
+        }
         return Ok(());
     }
-    let now = std::time::Instant::now();
-    let delay = {
-        let mut free = NEXT_FREE.lock().unwrap_or_else(|e| e.into_inner());
-        let mut at = free.unwrap_or(now);
-        let d = schedule(&mut at, now, std::time::Duration::from_secs(CARD_SECS));
-        *free = Some(at);
-        d
-    };
-    if delay.is_zero() {
-        return present(app, ach, s);
+    if QUEUE.lock().unwrap_or_else(|e| e.into_inner()).push(ach, s) {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            loop {
+                let next = QUEUE.lock().unwrap_or_else(|e| e.into_inner()).next();
+                let Some((a, s)) = next else { break };
+                if let Err(e) = present(&app, &a, &s) {
+                    eprintln!("Orbit: {e}");
+                    continue;
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(CARD_SECS)).await;
+            }
+        });
     }
-    let (app, ach, s) = (app.clone(), ach.clone(), s.clone());
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(delay).await;
-        if let Err(e) = present(&app, &ach, &s) {
-            eprintln!("Orbit: {e}");
-        }
-    });
     Ok(())
 }
 fn present(app: &AppHandle, ach: &AchievementView, s: &Settings) -> AppResult<()> {
@@ -169,14 +188,14 @@ mod tests {
     use super::*;
     #[test]
     fn cards_are_queued_one_after_another() {
-        let t0 = std::time::Instant::now();
-        let mut free = t0;
-        let d = std::time::Duration::from_secs(6);
-        assert_eq!(schedule(&mut free, t0, d), std::time::Duration::ZERO);
-        assert_eq!(schedule(&mut free, t0, d), d);
-        assert_eq!(schedule(&mut free, t0, d), d * 2);
-        let later = t0 + d * 10;
-        assert_eq!(schedule(&mut free, later, d), std::time::Duration::ZERO);
+        let mut q = CardQueue::default();
+        let s = Settings::default();
+        assert!(q.push(&example(), &s));
+        assert!(!q.push(&grouped("Segundo", 4), &s));
+        assert_eq!(q.next().unwrap().0.id, 0);
+        assert_eq!(q.next().unwrap().0.game_name, "Segundo");
+        assert!(q.next().is_none());
+        assert!(q.push(&example(), &s));
     }
     #[test]
     fn grouped_notice_names_count_and_game() {
@@ -191,5 +210,25 @@ mod tests {
         assert_eq!(rarity(&a), "Rara, 4,1% dos jogadores");
         a.origin = Some("emu".into());
         assert_eq!(rarity(&a), "Emulador, sem estatística global");
+    }
+    #[test]
+    fn regression_bounded_queue_and_audio_only() {
+        let mut queue = CardQueue::default();
+        let mut settings = Settings::default();
+        settings.notify_card = false;
+        assert!(!queue.push(&example(), &settings));
+        assert!(queue.cards.is_empty());
+        settings.notify_card = true;
+        for i in 0..15 {
+            let mut a = example();
+            a.id = i;
+            queue.push(&a, &settings);
+        }
+        queue.push(&grouped("Outro", 5), &settings);
+        assert_eq!(queue.cards.len(), 10);
+        assert_eq!(
+            queue.cards.back().unwrap().0.name,
+            "11 conquistas desbloqueadas"
+        );
     }
 }

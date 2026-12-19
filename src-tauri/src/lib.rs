@@ -67,40 +67,60 @@ fn reveal(app: &AppHandle) {
 }
 fn unlocked(app: &AppHandle, events: Vec<watcher::NewUnlock>) -> AppResult<()> {
     let state = app.state::<Runtime>();
-    let db = state.db.clone();
-    // Sem preferências o aviso falha, mas os desbloqueios ainda são marcados como notificados.
-    let prefs = commands::prefs(&db).map_err(|e| AppError::Parse(e.to_string()));
-    watcher::deliver(&db, events, |notice| {
-        let prefs = prefs.as_ref().map_err(|e| AppError::Parse(e.to_string()))?;
-        let a = match notice {
-            watcher::Notice::One(a) => {
-                let _ = app.emit("unlock", a);
-                a.clone()
+    dispatch(
+        &state.db,
+        events,
+        |name, value| {
+            if let Some(a) = value {
+                let _ = app.emit(name, a);
+            } else {
+                let _ = app.emit(name, ());
             }
+        },
+        |a, s| toast::show(app, a, s),
+    )
+}
+
+fn dispatch(
+    db: &db::Db,
+    events: Vec<watcher::NewUnlock>,
+    mut emit: impl FnMut(&'static str, Option<&commands::AchievementView>),
+    mut show: impl FnMut(&commands::AchievementView, &commands::Settings) -> AppResult<()>,
+) -> AppResult<()> {
+    let prefs = commands::prefs(db).unwrap_or_else(|e| {
+        eprintln!("Orbit: {e}");
+        commands::Settings::default()
+    });
+    watcher::deliver(db, events, |notice| {
+        let a = match notice {
+            watcher::Notice::One(a) => a.clone(),
             watcher::Notice::Group { game_name, count } => toast::grouped(game_name, *count),
         };
-        let _ = app.emit("library-changed", ());
-        toast::show(app, &a, prefs)
+        emit("unlock", Some(&a));
+        emit("library-changed", None);
+        show(&a, &prefs)
     })
+}
+
+fn refresh_folders(
+    lock: &Mutex<Option<watcher::AchievementWatcher>>,
+    paths: impl FnOnce() -> AppResult<Vec<std::path::PathBuf>>,
+) -> AppResult<()> {
+    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(w) = guard.as_mut() {
+        w.set_folders(paths()?);
+    }
+    Ok(())
 }
 fn background(handle: AppHandle) {
     let state = handle.state::<Runtime>();
     let db = state.db.clone();
     tracker::run_tracker(db.clone(), handle.clone());
     tauri::async_runtime::spawn(async move {
-        // O observador já existe (criado no setup); aqui só entram as pastas salvas.
-        let paths = commands::watch_paths(&db).unwrap_or_else(|e| {
+        if let Err(e) = refresh_folders(&handle.state::<Runtime>().watcher, || {
+            commands::watch_paths(&db)
+        }) {
             eprintln!("Orbit: {e}");
-            vec![]
-        });
-        if let Some(w) = handle
-            .state::<Runtime>()
-            .watcher
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_mut()
-        {
-            w.set_folders(paths);
         }
         if let Err(e) = commands::synchronize(handle.clone(), true).await {
             eprintln!("Orbit: {e}");
@@ -224,4 +244,53 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("Falha ao abrir o Orbit");
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+    #[test]
+    fn regression_preferences_failure_still_dispatches_events() {
+        let db = db::Db::open_in_memory().unwrap();
+        db.conn()
+            .execute_batch(
+                "INSERT INTO settings VALUES('settings','bad json');
+        INSERT INTO games(id,name,norm_name) VALUES(1,'A','a');
+        INSERT INTO achievements(id,game_id,api_name,name) VALUES(1,1,'A','A');
+        INSERT INTO unlocks VALUES(1,1,'emu',0);",
+            )
+            .unwrap();
+        let mut signals = vec![];
+        let mut sent = false;
+        dispatch(
+            &db,
+            vec![watcher::NewUnlock {
+                achievement_id: 1,
+                game_id: 1,
+            }],
+            |name, _| signals.push(name),
+            |_, s| {
+                sent = s.notify_card;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(sent);
+        assert_eq!(signals, ["unlock", "library-changed"]);
+    }
+
+    #[test]
+    fn regression_paths_read_under_watcher_lock() {
+        let db = Arc::new(db::Db::open_in_memory().unwrap());
+        let w = watcher::AchievementWatcher::new(db.clone(), |_| {});
+        let lock = Mutex::new(Some(w));
+        let mut read = false;
+        refresh_folders(&lock, || {
+            assert!(lock.try_lock().is_err());
+            read = true;
+            Ok(vec![])
+        })
+        .unwrap();
+        assert!(read);
+    }
 }

@@ -9,7 +9,7 @@ use crate::{
     },
     AppError, AppResult,
 };
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -220,7 +220,7 @@ fn keep_playtime(db: &Db, game: i64, local: u32) -> AppResult<()> {
     let stored: Option<i64> = db
         .conn()
         .query_row("SELECT minutes FROM steam_playtime WHERE game_id=?", [game], |r| r.get(0))
-        .ok();
+        .optional()?;
     if local > 0 && stored.is_none_or(|m| i64::from(local) > m) {
         playtime(db, game, local)?;
     }
@@ -886,5 +886,30 @@ mod tests {
         stores(&d, |_| {}).unwrap();
         assert!(!installed_of(&d.db, "epic", "fake-app-hades-01"));
         assert!(!installed_of(&d.db, "gog", "1002"));
+    }
+    #[test]
+    fn regression_playtime_read_errors_are_not_absence() {
+        let db=Db::open_in_memory().unwrap();
+        db.conn().execute("DROP TABLE steam_playtime",[]).unwrap();
+        assert!(keep_playtime(&db,1,0).is_err());
+    }
+    #[tokio::test]
+    async fn regression_owned_stops_on_account_errors() {
+        for (status,body,message) in [
+            (429,"","limitou"),
+            (403,"Forbidden","chave da Steam recusada"),
+            (403,r#"{"playerstats":{"error":"Profile is not public"}}"#,"privados")
+        ] {
+            let server=httpmock::MockServer::start_async().await;
+            server.mock_async(|w,t|{w.path("/IPlayerService/GetOwnedGames/v1");
+                t.status(200).body(r#"{"response":{"games":[{"appid":1,"name":"A","playtime_forever":10},{"appid":2,"name":"B","playtime_forever":20}]}}"#);
+            }).await;
+            server.mock_async(|w,t|{w.path("/ISteamUserStats/GetSchemaForGame/v2").query_param("appid","1");t.status(status).body(body);}).await;
+            let later=server.mock_async(|w,t|{w.query_param("appid","2");t.status(200).body("{}");}).await;
+            let d=SyncDeps{db:Arc::new(Db::open_in_memory().unwrap()),steam:Some(SteamApi::new(&server.base_url(),"test".into())),steam_id:Some("1".into()),paths:StorePaths::default()};
+            let error=steam_library(&d,|_|{}).await.unwrap_err();
+            assert!(error.to_string().contains(message),"{error}");
+            later.assert_calls_async(0).await;
+        }
     }
 }
