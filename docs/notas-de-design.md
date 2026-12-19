@@ -67,7 +67,11 @@ O usuário achou a primeira versão com "cara de IA" e pediu um redesenho comple
 Modelos em `.superpowers/brainstorm/1429-1797700272/content/`.
 
 - Home: versão A (`i-a-orbita.html`). O banner traz um buraco negro do jogo: as conquistas desbloqueadas espiralam pra perto do horizonte e as que faltam orbitam longe. O número X/Y fica dentro do buraco.
-- Cada capa tem um anelzinho inclinado (o anel da logo) mostrando o progresso. Jogo 100% vira "órbita fechada", com o anel atravessando a capa.
+- Cada capa tem um anelzinho inclinado (o anel da logo) mostrando o progresso. Jogo 100% vira "órbita fechada": a capa ganha a borda de luz "Horizonte" (a mesma da foto do perfil), com "X de X, N h" embaixo.
+- Aviso de conquista:
+  - ícone com a borda Horizonte;
+  - nome grande e a % de jogadores em destaque à direita;
+  - embaixo, a régua de conquistas do jogo, com a nova piscando em branco ("27 de 44 neste jogo", "faltam 17").
 - Perfil novo (`i-perfil-2.html`), com os dados reais do usuário:
   - banner grande à direita;
   - 497 h em destaque e os outros números menores, sem caixinhas;
