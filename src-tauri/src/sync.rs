@@ -167,7 +167,7 @@ fn sync_games_folder(d: &SyncDeps, root: &Path) -> AppResult<()> {
         s.install_dir = Some(path(&g.dir));
         s.exe_path = g.exe.as_deref().map(path);
         let (game, _) = attach(&d.db, s, &g.suggested_name, app)?;
-        ach::upsert_schema(&d.db, game, &schema)?;
+        emu::store_schema(&d.db, game, app, &schema)?;
         for save in saves {
             let key = format!("{}:{}", save.emulator.label(), save.appid);
             let src = NewSource::new("emu", &key, &g.suggested_name);

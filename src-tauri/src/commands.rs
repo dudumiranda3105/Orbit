@@ -882,7 +882,7 @@ pub fn add_manual_game(state: App, game: ManualGame) -> AppResult<i64> {
         watch = save.file.parent().map(|p| p.display().to_string());
     }
     let (game_id, _) = merge::attach(&state.db, src, &game.name, appid)?;
-    achievements::upsert_schema(&state.db, game_id, &schema)?;
+    emu::store_schema(&state.db, game_id, appid, &schema)?;
     if game.cover.is_some() {
         games::update(
             &state.db,
