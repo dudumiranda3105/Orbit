@@ -99,7 +99,8 @@ function setup(opts?: {
   const accounts = opts?.accounts ?? defaultAccounts;
   const folders = opts?.folders ?? defaultFolders;
   vi.mocked(invoke).mockImplementation(async (cmd) => {
-    if (cmd === "get_settings") return s;
+    if (cmd === "unlink_steam_account") Object.assign(s, {steamId: null, steamLocked: false});
+    if (cmd === "get_settings") return {...s};
     if (cmd === "account_status") return accounts;
     if (cmd === "list_folders") return folders;
     if (cmd === "detect_steam")
@@ -299,7 +300,7 @@ it("trava a conta principal da Steam quando steamLocked é verdadeiro", async ()
   });
   await screen.findByText("Travada");
   expect(screen.queryByLabelText("Perfil Steam")).toBeNull();
-  expect(screen.getByText(/Conta principal vinculada permanentemente/)).toBeTruthy();
+  expect(screen.getByText(/Conta principal vinculada/)).toBeTruthy();
 });
 
 it("permite remover a chave da Steam salva", async () => {
@@ -315,4 +316,18 @@ it("permite remover a chave da Steam salva", async () => {
   await waitFor(() =>
     expect(screen.getByLabelText(/Chave da Steam Web API/)).toBeTruthy(),
   );
+});
+
+it("desvincula a conta após confirmação e permite escolher outra", async () => {
+  setup({settings: {steamId:"76561199078333878",steamLocked:true}});
+  const confirm = vi.spyOn(window,"confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+  try {
+    const button = await screen.findByRole("button",{name:"Desvincular conta"});
+    fireEvent.click(button);
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Os jogos e conquistas já salvos continuam aqui"));
+    expect(invoke).not.toHaveBeenCalledWith("unlink_steam_account");
+    fireEvent.click(button);
+    await screen.findByLabelText("Perfil Steam");
+    expect(invoke).toHaveBeenCalledWith("unlink_steam_account");
+  } finally {confirm.mockRestore()}
 });

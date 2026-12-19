@@ -264,4 +264,5 @@ export const pickImage = (
 ) => invoke<string | null>("pick_image", { target, gameId });
 export const testToast = () => invoke<void>("test_toast");
 export const syncNow = () => invoke<void>("sync_now");
+export const unlinkSteamAccount = () => invoke<void>("unlink_steam_account");
 export const detectSteam = () => invoke<SteamDetection>("detect_steam");

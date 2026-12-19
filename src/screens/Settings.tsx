@@ -33,6 +33,7 @@ import {
   setFolderEnabled,
   setSecret,
   setSettings,
+  unlinkSteamAccount,
   syncNow,
   testToast,
   type AccountStatus,
@@ -190,6 +191,16 @@ export function Settings() {
       setError("");
       setSteamIdDraft(null);
       void client.invalidateQueries();
+    },
+    onError: (e) => setError(String(e)),
+  });
+
+  const unlinkSteam = useMutation({
+    mutationFn: unlinkSteamAccount,
+    onSuccess: async () => {
+      setError("");
+      setSteamIdDraft(null);
+      await client.invalidateQueries();
     },
     onError: (e) => setError(String(e)),
   });
@@ -543,13 +554,24 @@ export function Settings() {
                     {lockedUser?.accountName
                       ? `@${lockedUser.accountName} · `
                       : ""}
-                    {s.steamId} · Conta principal vinculada permanentemente
+                    {s.steamId} · Conta principal vinculada
                   </span>
                 </div>
                 <span className="steam-lock-pill">
                   <LockSimple size={14} weight="fill" />
                   Travada
                 </span>
+                <button
+                  className="btn soft sm"
+                  disabled={unlinkSteam.isPending}
+                  onClick={() => {
+                    if (window.confirm("Desvincular conta da Steam? Os jogos e conquistas já salvos continuam aqui.")) {
+                      unlinkSteam.mutate();
+                    }
+                  }}
+                >
+                  Desvincular conta
+                </button>
               </div>
             ) : detectedUsers.length > 0 ? (
               <div className="cfg-steam-box">
@@ -602,8 +624,7 @@ export function Settings() {
                 </div>
                 <p className="steam-lock-warn">
                   <LockSimple size={15} weight="bold" />
-                  Atenção: ao salvar e vincular sua conta principal da Steam,
-                  ela não poderá ser alterada depois.
+                  Para trocar de conta depois, desvincule a conta atual.
                 </p>
               </div>
             ) : null}

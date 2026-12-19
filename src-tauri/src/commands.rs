@@ -278,16 +278,16 @@ fn update_game_inner(db: &Db, id: i64, patch: Value) -> AppResult<()> {
     let exe: Option<String> = field(&patch, "exePath")?;
     let source_id: Option<i64> = field(&patch, "sourceId")?;
     let gp = games::GamePatch {
-            name: field(&patch, "name")?,
-            steam_appid: field(&patch, "steamAppid")?,
-            cover: field(&patch, "cover")?,
-            hero: field(&patch, "hero")?,
-            logo: field(&patch, "logo")?,
-            hidden: field(&patch, "hidden")?,
-            finished: field(&patch, "finished")?,
-            rating: field(&patch, "rating")?,
-            favorite_rank: fav,
-        };
+        name: field(&patch, "name")?,
+        steam_appid: field(&patch, "steamAppid")?,
+        cover: field(&patch, "cover")?,
+        hero: field(&patch, "hero")?,
+        logo: field(&patch, "logo")?,
+        hidden: field(&patch, "hidden")?,
+        finished: field(&patch, "finished")?,
+        rating: field(&patch, "rating")?,
+        favorite_rank: fav,
+    };
     // Quem tinha a posição só a perde se a atualização der certo.
     let mut displaced = None;
     if let Some(Some(rank)) = fav {
@@ -627,6 +627,25 @@ pub async fn set_settings(app: AppHandle, state: App<'_>, patch: Value) -> AppRe
     }
     settings::set(&state.db, "settings", &s)
 }
+fn unlink_steam_inner(db: &Db) -> AppResult<()> {
+    let mut s = prefs(db)?;
+    s.steam_locked = false;
+    s.steam_id = None;
+    let mut conn = db.conn();
+    let tx = conn.transaction()?;
+    tx.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('settings',?1),('steamAutoPickDisabled','true')",
+        [serde_json::to_string(&s).map_err(err)?])?;
+    tx.execute("DELETE FROM settings WHERE key='steamSyncError'", [])?;
+    tx.commit()?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn unlink_steam_account(state: App<'_>) -> AppResult<()> {
+    let _guard = state.syncing.lock().await;
+    unlink_steam_inner(&state.db)
+}
+
 fn steam() -> AppResult<Option<SteamApi>> {
     Ok(secrets::get(SecretKey::SteamApiKey)?
         .map(|key| SteamApi::new("https://api.steampowered.com", key)))
@@ -657,7 +676,10 @@ fn steam_status_detail(
 ) -> Value {
     let (state, detail) = if user.is_none() {
         if !key {
-            ("missing_key", "Selecione sua conta principal da Steam".to_string())
+            (
+                "missing_key",
+                "Selecione sua conta principal da Steam".to_string(),
+            )
         } else {
             ("not_found", "Informe o perfil da Steam".to_string())
         }
@@ -737,7 +759,12 @@ pub fn watch_paths(db: &Db) -> AppResult<Vec<std::path::PathBuf>> {
 }
 /// Erro de uma pasta fica no observador (aparece em `list_folders`) e não faz a ação, já salva, falhar.
 fn reload(state: &Runtime) -> AppResult<()> {
-    if let Some(w) = state.watcher.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+    if let Some(w) = state
+        .watcher
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_mut()
+    {
         w.set_folders(watch_paths(&state.db)?);
     }
     Ok(())
@@ -988,7 +1015,8 @@ pub fn detect_steam(app: AppHandle) -> Value {
 }
 fn ensure_local_steam_id(db: &Db, steam_dir: Option<&Path>) -> AppResult<Option<String>> {
     let mut s = prefs(db)?;
-    if s.steam_id.is_none() {
+    if s.steam_id.is_none() && !settings::get::<bool>(db, "steamAutoPickDisabled")?.unwrap_or(false)
+    {
         if let Some(dir) = steam_dir {
             let users = steam_local::list_users(dir);
             if users.len() == 1 {
@@ -1108,7 +1136,15 @@ pub async fn synchronize(app: AppHandle, local: bool) -> AppResult<()> {
             let _ = settings::set::<Option<String>>(&db, "steamSyncError", &None);
             let _ = app.emit("library-changed", ());
         }
-        if local && emu::metadata::enrich(&db, deps.steam.as_ref(), deps.steam_id.as_deref(), &SteamPublic::default()).await? {
+        if local
+            && emu::metadata::enrich(
+                &db,
+                deps.steam.as_ref(),
+                deps.steam_id.as_deref(),
+                &SteamPublic::default(),
+            )
+            .await?
+        {
             let _ = app.emit("library-changed", ());
         }
         Ok(())
@@ -1168,7 +1204,13 @@ mod tests {
         let ok = steam_status_detail(true, Some("1"), 31, Some("iSoft"), None);
         assert_eq!(ok["state"], "connected");
         assert_eq!(ok["detail"], "Conectado como iSoft, 31 jogos");
-        let err = steam_status_detail(true, Some("1"), 31, Some("iSoft"), Some("chave da Steam recusada"));
+        let err = steam_status_detail(
+            true,
+            Some("1"),
+            31,
+            Some("iSoft"),
+            Some("chave da Steam recusada"),
+        );
         assert_eq!(err["state"], "error");
         assert_eq!(err["detail"], "chave da Steam recusada");
     }
@@ -1357,6 +1399,33 @@ mod tests {
         assert_eq!(serialized["steamAppid"], 5228920);
     }
 
+    #[test]
+    fn unlink_keeps_library_and_does_not_relink_on_sync() {
+        let db = Db::open_in_memory().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join("config")).unwrap();
+        std::fs::write(
+            tmp.path().join("config/loginusers.vdf"),
+            r#""users" { "76561198123456789" { "PersonaName" "OrbitUser" "MostRecent" "1" } }"#,
+        )
+        .unwrap();
+        let linked = Settings {
+            steam_id: Some("76561198123456789".into()),
+            steam_locked: true,
+            ..Default::default()
+        };
+        settings::set(&db, "settings", &linked).unwrap();
+        games::upsert_source(&db, &games::NewSource::new("steam", "42", "Exemplo")).unwrap();
+        db.conn().execute_batch("INSERT INTO achievements(game_id,api_name,name) VALUES(1,'A','A');INSERT INTO unlocks VALUES(1,123,'steam',1);").unwrap();
+        unlink_steam_inner(&db).unwrap();
+        assert!(!prefs(&db).unwrap().steam_locked);
+        assert_eq!(ensure_local_steam_id(&db, Some(tmp.path())).unwrap(), None);
+        assert_eq!(games::get(&db, 1).unwrap().name, "Exemplo");
+        assert_eq!(
+            achievements::for_game(&db, 1).unwrap()[0].unlocked_at,
+            Some(123)
+        );
+    }
     #[test]
     fn steam_locked_prevents_changing_or_unlocking_primary_account() {
         let initial = Settings::default();

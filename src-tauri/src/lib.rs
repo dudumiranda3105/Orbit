@@ -147,6 +147,7 @@ pub fn run() {
             commands::get_stats,
             commands::get_settings,
             commands::set_settings,
+            commands::unlink_steam_account,
             commands::set_secret,
             commands::account_status,
             commands::list_folders,
