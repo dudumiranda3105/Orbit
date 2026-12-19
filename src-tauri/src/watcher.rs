@@ -77,6 +77,7 @@ pub fn scan_achievement_folder(db: &Db, root: &Path, baseline: bool) -> AppResul
             &name,
             Some(save.appid),
         )?;
+        emu::metadata::near_save(db, game_id, &save, root)?;
         for a in items {
             db.conn().execute("INSERT INTO achievements(game_id,api_name,name) VALUES(?1,?2,?2) ON CONFLICT DO NOTHING",params![game_id,a.api_name])?;
             if matches!(

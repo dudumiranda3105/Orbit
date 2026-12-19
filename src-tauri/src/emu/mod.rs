@@ -410,3 +410,4 @@ mod cache_tests {
         assert_eq!(fs::read(dest).unwrap(), b"other");
     }
 }
+pub mod metadata;

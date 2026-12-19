@@ -1080,8 +1080,8 @@ pub async fn synchronize(app: AppHandle, local: bool) -> AppResult<()> {
             }
             let _ = app.emit("library-changed", ());
         }
+        deps.steam = steam()?;
         if let Some(id) = &deps.steam_id {
-            deps.steam = steam()?;
             if let Some(api) = &deps.steam {
                 if let Err(e) = seed_profile(&db, api, id).await {
                     eprintln!("Orbit: {e}");
@@ -1106,6 +1106,9 @@ pub async fn synchronize(app: AppHandle, local: bool) -> AppResult<()> {
                 let _ = cache_local_steam_art(&db, sdir, idir);
             }
             let _ = settings::set::<Option<String>>(&db, "steamSyncError", &None);
+            let _ = app.emit("library-changed", ());
+        }
+        if local && emu::metadata::enrich(&db, deps.steam.as_ref(), deps.steam_id.as_deref(), &SteamPublic::default()).await? {
             let _ = app.emit("library-changed", ());
         }
         Ok(())

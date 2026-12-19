@@ -30,6 +30,7 @@ pub struct PlayerSummary {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PublicGameStats {
+    pub game_name: Option<String>,
     pub playtime_minutes: Option<u32>,
     pub schema: Vec<SchemaAch>,
     pub unlocks: Vec<PlayerAch>,
@@ -153,6 +154,10 @@ impl SteamApi {
     }
 
     pub async fn schema(&self, appid: u32) -> AppResult<Vec<SchemaAch>> {
+        Ok(self.game_schema(appid).await?.1)
+    }
+
+    pub async fn game_schema(&self, appid: u32) -> AppResult<(Option<String>, Vec<SchemaAch>)> {
         let appid = appid.to_string();
         let (status, body) = self
             .get(
@@ -162,14 +167,15 @@ impl SteamApi {
             .await?;
         // Jogo sem conquistas: a Steam responde 400 ou volta sem a lista.
         if status.as_u16() == 400 {
-            return Ok(vec![]);
+            return Ok((None, vec![]));
         }
         ensure_ok(status, &body)?;
         let json = parse(&body)?;
+        let title = opt_str(&json["game"], "gameName");
         let Some(items) = json["game"]["availableGameStats"]["achievements"].as_array() else {
-            return Ok(vec![]);
+            return Ok((title, vec![]));
         };
-        Ok(items
+        Ok((title, items
             .iter()
             .map(|a| {
                 let api_name = get_str(a, "name");
@@ -182,7 +188,7 @@ impl SteamApi {
                     icon_gray: opt_str(a, "icon_gray"),
                 }
             })
-            .collect())
+            .collect()))
     }
 
     pub async fn player_achievements(&self, steam_id: &str, appid: u32) -> AppResult<Vec<PlayerAch>> {
@@ -470,10 +476,11 @@ impl SteamPublic {
     }
 
     pub async fn game_stats(&self, steam_id: &str, appid: u32) -> AppResult<PublicGameStats> {
-        let url = format!(
-            "{}/profiles/{steam_id}/stats/{appid}/?tab=achievements&xml=1&l=brazilian",
-            self.community_base
-        );
+        let url = if steam_id.is_empty() {
+            format!("{}/stats/{appid}/achievements/?xml=1&l=brazilian", self.community_base)
+        } else {
+            format!("{}/profiles/{steam_id}/stats/{appid}/?tab=achievements&xml=1&l=brazilian", self.community_base)
+        };
         let (status, body) = self.get_raw(&url).await?;
         if status.as_u16() == 400 || status.as_u16() == 404 {
             return Ok(PublicGameStats::default());
@@ -557,6 +564,7 @@ impl SteamPublic {
         }
 
         Ok(PublicGameStats {
+            game_name: xml_tag(&body, "gameName").or_else(|| xml_tag(&body, "gameFriendlyName")),
             playtime_minutes,
             schema,
             unlocks,
