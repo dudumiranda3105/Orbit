@@ -42,13 +42,14 @@ import {
   type Settings as SettingsData,
   type SyncProgress,
 } from "../lib/api";
+import { applyAccentVars, DEFAULT_ACCENT } from "../lib/accent";
 import { background } from "../lib/media";
 import { Segmented } from "../components/Segmented";
 import { SourceIcon } from "../components/SourceIcon";
 import { Toggle } from "../components/Toggle";
 
 const ACCENTS = [
-  { name: "Roxo", color: "#8b5cf6" },
+  { name: "Roxo", color: "#7b5cd6" },
   { name: "Azul", color: "#5b67ff" },
   { name: "Verde", color: "#10b981" },
   { name: "Rosa", color: "#ec4899" },
@@ -73,15 +74,8 @@ const PHASE_LABELS: Record<SyncProgress["phase"], string> = {
 
 function applyAccentNow(color: string) {
   const root = document.documentElement;
-  root.style.setProperty("--accent", color);
-  root.style.setProperty(
-    "--on-accent",
-    ["#ffffff", "#fff", "#f2f2f2", "#10b981", "#f97316"].includes(
-      color.toLowerCase(),
-    )
-      ? "#111"
-      : "#fff",
-  );
+  const theme = root.dataset.theme === "light" ? "light" : "dark";
+  applyAccentVars(root, color, theme);
 }
 
 function formatStoreStatus(s?: AccountStatus) {
@@ -281,7 +275,7 @@ export function Settings() {
 
   const s: SettingsData = settings ?? {
     theme: "dark",
-    accent: "#8b5cf6",
+    accent: DEFAULT_ACCENT,
     startScreen: "home",
     notifyCard: true,
     notifyWindows: true,

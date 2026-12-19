@@ -56,7 +56,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: "dark".into(),
-            accent: "#8b5cf6".into(),
+            accent: "#7b5cd6".into(),
             start_screen: "home".into(),
             notify_card: true,
             notify_windows: true,

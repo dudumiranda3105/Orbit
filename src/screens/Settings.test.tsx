@@ -36,7 +36,7 @@ afterEach(() => {
 
 const defaultSettings: SettingsData = {
   theme: "dark",
-  accent: "#8b5cf6",
+  accent: "#7b5cd6",
   startScreen: "home",
   notifyCard: true,
   notifyWindows: true,
@@ -151,7 +151,7 @@ it("controla aparência, 6 cores na ordem certa, início e autostart", async () 
   // 6 cores na ordem das Global Constraints
   const swatches = Array.from(document.querySelectorAll<HTMLButtonElement>(".sw button"));
   expect(swatches.map((b) => b.dataset.color)).toEqual([
-    "#8b5cf6",
+    "#7b5cd6",
     "#5b67ff",
     "#10b981",
     "#ec4899",

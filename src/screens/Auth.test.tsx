@@ -168,7 +168,7 @@ it("exibe seleção da Steam após cadastro instantâneo e sincroniza", async ()
     if (cmd === "get_settings") {
       return {
         theme: "dark",
-        accent: "#8b5cf6",
+        accent: "#7b5cd6",
         startScreen: "home",
         notifyCard: true,
         notifyWindows: true,

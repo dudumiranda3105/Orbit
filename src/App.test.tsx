@@ -19,7 +19,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 
 const settings = {
   theme: "dark",
-  accent: "#8b5cf6",
+  accent: "#7b5cd6",
   startScreen: "home",
   notifyCard: true,
   notifyWindows: true,

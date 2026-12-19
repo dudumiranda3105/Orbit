@@ -69,7 +69,7 @@ if (host) {
     void listen<Notice>("toast-show", ({ payload }) => show(payload));
   } else if (import.meta.env.DEV) {
     show({
-      accent: "#8b5cf6",
+      accent: "#7b5cd6",
       theme: "dark",
       sound: false,
       ach: {

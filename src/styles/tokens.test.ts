@@ -12,7 +12,8 @@ function block(selector: string): string {
 
 describe("tokens.css", () => {
   it("define a cor de destaque padrão e as fontes", () => {
-    expect(css).toContain("--accent:#8b5cf6");
+    expect(css).toContain("--accent:#7b5cd6");
+    expect(css).toContain("--accent-text:#ab96f2");
     expect(css).toContain("--on-accent:#fff");
     expect(css).toContain('--head:"SpaceGrotesk"');
     expect(css).toContain('--body:"Onest"');
