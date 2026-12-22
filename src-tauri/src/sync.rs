@@ -127,7 +127,7 @@ pub fn stores(d: &SyncDeps, progress: impl Fn(SyncProgress)) -> AppResult<()> {
     let mut first_error: Option<AppError> = None;
     let mut note = |r: AppResult<()>| {
         if let Err(e) = r {
-            eprintln!("sincronização local: {e}");
+            log_error!("sincronização local: {e}");
             first_error.get_or_insert(e);
         }
     };
@@ -484,7 +484,7 @@ async fn sync_public(
             }
             Err(e) => {
                 // Um jogo com problema não derruba os outros.
-                eprintln!("sincronização pública: jogo {appid} ignorado: {e}");
+                log_error!("sincronização pública: jogo {appid} ignorado: {e}");
                 keep_playtime(&d.db, game, local_mins)?;
                 progress(report("steam", i + 1, queue.len()));
                 continue;
@@ -565,7 +565,7 @@ async fn sync_owned(
             }
             Err(AppError::Api(msg)) if msg == RATE_LIMITED_MSG => return Err(AppError::Api(msg)),
             Err(_) => {
-                eprintln!("Steam Família indisponível. Mantendo os jogos locais e compartilhados já importados.");
+                log_error!("Steam Família indisponível. Mantendo os jogos locais e compartilhados já importados.");
                 vec![]
             }
         },
@@ -744,11 +744,11 @@ async fn sync_owned(
             Ok(read) => any_read |= read,
             Err(e) if is_fatal_sync_error(&e) => return Err(e),
             Err(e) if is_private_error(&e) => {
-                eprintln!("sincronização Steam: jogo {appid} ignorado: {e}");
+                log_error!("sincronização Steam: jogo {appid} ignorado: {e}");
                 private_error = Some(e);
             }
             // Um jogo com problema não derruba a biblioteca inteira.
-            Err(e) => eprintln!("sincronização Steam: jogo {appid} ignorado: {e}"),
+            Err(e) => log_error!("sincronização Steam: jogo {appid} ignorado: {e}"),
         }
         progress(report("steam", i + 1, queue.len()));
     }

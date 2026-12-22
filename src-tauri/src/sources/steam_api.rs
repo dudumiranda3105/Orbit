@@ -219,7 +219,7 @@ impl SteamApi {
             {
                 match self.app_types(game, &mut store).await {
                     Ok(types) => store.kinds.extend(types),
-                    Err(e) => eprintln!("Steam: não foi possível identificar apps: {e}"),
+                    Err(e) => log_error!("Steam: não foi possível identificar apps: {e}"),
                 }
             }
             if game.name == format!("Steam App {}", game.appid) || game.name.trim().is_empty() {
@@ -261,7 +261,7 @@ impl SteamApi {
             let now = Instant::now();
             store.resume_at = Some(now.checked_add(Duration::from_secs(seconds))
                 .unwrap_or(now + Duration::from_secs(300)));
-            eprintln!("Steam: limite da loja atingido (HTTP 429). Identificação de apps pausada.");
+            log_error!("Steam: limite da loja atingido (HTTP 429). Identificação de apps pausada.");
             return Ok(HashMap::new());
         }
         let body = response

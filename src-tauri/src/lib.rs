@@ -1,3 +1,5 @@
+#[macro_use]
+mod logfile;
 mod artwork;
 mod commands;
 mod db;
@@ -92,7 +94,7 @@ fn dispatch(
     mut show: impl FnMut(&commands::AchievementView, &commands::Settings) -> AppResult<()>,
 ) -> AppResult<()> {
     let prefs = commands::prefs(db).unwrap_or_else(|e| {
-        eprintln!("Orbit: {e}");
+        log_error!("Orbit: {e}");
         commands::Settings::default()
     });
     watcher::deliver(db, events, |notice| {
@@ -128,20 +130,21 @@ fn background(handle: AppHandle) {
         if let Err(e) = refresh_folders(&handle.state::<Runtime>().watcher, || {
             commands::watch_paths(&db)
         }) {
-            eprintln!("Orbit: {e}");
+            log_error!("Orbit: {e}");
         }
         if let Err(e) = commands::synchronize(handle.clone(), true, false).await {
-            eprintln!("Orbit: {e}");
+            log_error!("Orbit: {e}");
         }
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(300)).await;
             if let Err(e) = commands::synchronize(handle.clone(), false, false).await {
-                eprintln!("Orbit: {e}");
+                log_error!("Orbit: {e}");
             }
         }
     });
 }
 pub fn run() {
+    logfile::init();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| reveal(app)))
         .plugin(
@@ -160,6 +163,8 @@ pub fn run() {
             commands::split_source,
             commands::launch_game,
             commands::open_game_folder,
+            commands::open_log_folder,
+            commands::log_frontend_error,
             commands::detect_pc_specs,
             commands::install_game,
             commands::recent_unlocks,
@@ -193,6 +198,7 @@ pub fn run() {
             commands::detect_steam
         ])
         .setup(|app| {
+            logfile::record(concat!("Orbit ", env!("CARGO_PKG_VERSION"), " iniciado"));
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
             let db = Arc::new(db::Db::open(&dir.join("orbit.db"))?);
@@ -201,7 +207,7 @@ pub fn run() {
             // Criado vazio já aqui: pastas adicionadas antes do segundo plano começar não se perdem.
             let w = watcher::AchievementWatcher::new(db.clone(), move |events| {
                 if let Err(e) = unlocked(&callback, events) {
-                    eprintln!("Orbit: {e}");
+                    log_error!("Orbit: {e}");
                 }
             });
             app.manage(Runtime {
@@ -238,7 +244,7 @@ pub fn run() {
                 })
                 .build(app)?;
             if let Err(e) = commands::autostart(app.handle(), s.autostart) {
-                eprintln!("Orbit: {e}");
+                log_error!("Orbit: {e}");
             }
             style_main_window(app.handle());
             if let Some(w) = app.get_webview_window("main") {

@@ -38,6 +38,7 @@ import {
   addFolder,
   detectSteam,
   getSettings,
+  openLogFolder,
   listFolders,
   removeFolder,
   setFolderEnabled,
@@ -1170,8 +1171,30 @@ export function Settings() {
             <div className="opt">
               <div className="tx">
                 <b>Privacidade</b>
-                <span>Seus dados ficam só neste PC.</span>
+                <span>
+                  Sua biblioteca e suas conquistas ficam neste PC. Com conta no
+                  Orbit, seu e-mail, nome e bio vão para a nuvem. A foto só vai
+                  com o Discord ligado.
+                </span>
               </div>
+            </div>
+            <div className="opt">
+              <div className="tx">
+                <b>Registro de erros</b>
+                <span>
+                  Se algo der errado, mande o arquivo orbit.log desta pasta. Ele
+                  pode citar nomes de jogos e pastas, mas não guarda suas chaves.
+                </span>
+              </div>
+              <button
+                type="button"
+                className="btn soft sm"
+                onClick={() =>
+                  void openLogFolder().catch((e) => setError(String(e)))
+                }
+              >
+                Abrir pasta
+              </button>
             </div>
           </section>
 

@@ -583,6 +583,21 @@ pub fn open_game_folder(state: App, id: i64) -> AppResult<()> {
     Ok(())
 }
 #[tauri::command(async)]
+pub fn open_log_folder() -> AppResult<()> {
+    let dir = crate::logfile::dir().ok_or_else(|| err("Pasta de registros não encontrada"))?;
+    std::fs::create_dir_all(&dir)?;
+    #[cfg(target_os = "windows")]
+    std::process::Command::new("explorer")
+        .arg(&dir)
+        .spawn()
+        .map_err(err)?;
+    Ok(())
+}
+#[tauri::command(async)]
+pub fn log_frontend_error(message: String) {
+    log_error!("Interface: {message}");
+}
+#[tauri::command(async)]
 pub fn install_game(state: App, id: i64) -> AppResult<()> {
     tracker::install(&state.db, id)
 }
@@ -1138,7 +1153,7 @@ fn folder_summary(count: AppResult<usize>, noun: &str) -> String {
     match count {
         Ok(n) => format!("{n} {noun}"),
         Err(e) => {
-            eprintln!("Orbit: {e}");
+            log_error!("Orbit: {e}");
             "Não foi possível ler a pasta".into()
         }
     }
@@ -1564,7 +1579,7 @@ pub async fn synchronize(app: AppHandle, local: bool, full: bool) -> AppResult<S
                 deps.steam = steam()?;
                 if let Some(api) = &deps.steam {
                     if let Err(e) = seed_profile(&db, api, id).await {
-                        eprintln!("Orbit: {e}");
+                        log_error!("Orbit: {e}");
                     }
                     if let Err(e) = sync::steam_library(&deps, scope, progress).await {
                         let _ = settings::set(&db, "steamSyncError", &Some(e.to_string()));
@@ -1573,7 +1588,7 @@ pub async fn synchronize(app: AppHandle, local: bool, full: bool) -> AppResult<S
                 } else {
                     let public = SteamPublic::default();
                     if let Err(e) = seed_profile_public(&db, &public, id).await {
-                        eprintln!("Orbit: {e}");
+                        log_error!("Orbit: {e}");
                     }
                     if let Err(e) = sync::steam_public_sync(&deps, &public, scope, progress).await {
                         let _ = settings::set(&db, "steamSyncError", &Some(e.to_string()));

@@ -120,7 +120,7 @@ pub fn show(app: &AppHandle, ach: &AchievementView, s: &Settings) -> AppResult<(
             })
             .show()
         {
-            eprintln!("Orbit: {e}");
+            log_error!("Orbit: {e}");
         }
     }
     if !s.notify_card {
@@ -136,7 +136,7 @@ pub fn show(app: &AppHandle, ach: &AchievementView, s: &Settings) -> AppResult<(
                 let next = QUEUE.lock().unwrap_or_else(|e| e.into_inner()).next();
                 let Some((a, s)) = next else { break };
                 if let Err(e) = present(&app, &a, &s) {
-                    eprintln!("Orbit: {e}");
+                    log_error!("Orbit: {e}");
                     continue;
                 }
                 tokio::time::sleep(std::time::Duration::from_secs(CARD_SECS)).await;

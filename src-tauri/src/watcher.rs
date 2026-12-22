@@ -59,7 +59,7 @@ pub fn scan_achievement_folder(db: &Db, root: &Path, baseline: bool) -> AppResul
                 match read() {
                     Ok(items) => items,
                     Err(e) => {
-                        eprintln!("Orbit: falha ao ler conquistas: {e}");
+                        log_error!("Orbit: falha ao ler conquistas: {e}");
                         if baseline {
                             pending.insert(save.file.clone());
                         }
@@ -134,7 +134,7 @@ pub fn deliver(
         let rows = match achievements::for_game(db, game_id) {
             Ok(rows) => rows,
             Err(e) => {
-                eprintln!("Orbit: falha ao ler conquistas do jogo {game_id}: {e}");
+                log_error!("Orbit: falha ao ler conquistas do jogo {game_id}: {e}");
                 continue;
             }
         };
@@ -151,26 +151,26 @@ pub fn deliver(
                         count: rows.len(),
                     }]
                 })
-                .map_err(|e| eprintln!("Orbit: {e}"))
+                .map_err(|e| log_error!("Orbit: {e}"))
                 .unwrap_or_default()
         } else {
             rows.iter()
                 .filter_map(|r| {
                     commands::view(db, r.clone())
                         .map(Notice::One)
-                        .map_err(|e| eprintln!("Orbit: {e}"))
+                        .map_err(|e| log_error!("Orbit: {e}"))
                         .ok()
                 })
                 .collect()
         };
         for n in &notices {
             if let Err(e) = show(n) {
-                eprintln!("Orbit: {e}");
+                log_error!("Orbit: {e}");
             }
         }
         for r in rows {
             if let Err(e) = achievements::mark_notified(db, r.id) {
-                eprintln!("Orbit: {e}");
+                log_error!("Orbit: {e}");
             }
         }
     }
@@ -225,7 +225,7 @@ impl AchievementWatcher {
                     self.errors.remove(&path);
                 }
                 Err(e) => {
-                    eprintln!("Orbit: {e}");
+                    log_error!("Orbit: {e}");
                     self.errors.insert(path, e.to_string());
                 }
             }
@@ -254,10 +254,10 @@ impl AchievementWatcher {
                 move |events: DebounceEventResult| {
                     let _guard = ready.lock().unwrap_or_else(|e| e.into_inner());
                     if let Err(errors) = events {
-                        eprintln!("Orbit: {errors:?}");
+                        log_error!("Orbit: {errors:?}");
                     }
                     if let Err(e) = observe(&db, &root, &callback) {
-                        eprintln!("Orbit: {e}");
+                        log_error!("Orbit: {e}");
                     }
                 },
             )

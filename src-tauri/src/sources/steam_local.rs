@@ -84,7 +84,7 @@ pub fn installed_games(steam_dir: &Path) -> AppResult<Vec<InstalledSteamGame>> {
             match read_manifest(&path, &steamapps) {
                 Ok(game) if game.appid == 228980 => continue,
                 Ok(game) => games.push(game),
-                Err(err) => eprintln!("manifesto da Steam ignorado ({}): {err}", path.display()),
+                Err(err) => log_error!("manifesto da Steam ignorado ({}): {err}", path.display()),
             }
         }
     }

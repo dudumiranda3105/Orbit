@@ -214,7 +214,7 @@ pub fn run_tracker(db: Arc<Db>, app: tauri::AppHandle) -> tauri::async_runtime::
         let mut sys = match System::new() {
             Ok(sys) => sys,
             Err(e) => {
-                eprintln!("Orbit: {e}");
+                log_error!("Orbit: {e}");
                 return;
             }
         };
@@ -226,7 +226,7 @@ pub fn run_tracker(db: Arc<Db>, app: tauri::AppHandle) -> tauri::async_runtime::
             tracker.dirs = match directories(&db) {
                 Ok(d) => d,
                 Err(e) => {
-                    eprintln!("Orbit: {e}");
+                    log_error!("Orbit: {e}");
                     continue;
                 }
             };
@@ -244,7 +244,7 @@ pub fn run_tracker(db: Arc<Db>, app: tauri::AppHandle) -> tauri::async_runtime::
             use tauri::Manager;
             for (game_id, source, start, last) in tracker.checkpoints() {
                 if let Err(e) = sessions::checkpoint(&db, game_id, Some(source), start, last) {
-                    eprintln!("Orbit: {e}");
+                    log_error!("Orbit: {e}");
                     tracker.stop_checkpoints(game_id);
                 }
             }
@@ -275,13 +275,13 @@ pub fn run_tracker(db: Arc<Db>, app: tauri::AppHandle) -> tauri::async_runtime::
                     } => {
                         if let Err(e) = sessions::checkpoint(&db, game_id, Some(source_id), start, end)
                         {
-                            eprintln!("Orbit: {e}");
+                            log_error!("Orbit: {e}");
                         }
                         if let Ok(Some(id)) = steam_id(&db, game_id, Some(source_id)) {
                             let db = db.clone();
                             tauri::async_runtime::spawn(async move {
                                 if let Err(e) = refresh(db, id).await {
-                                    eprintln!("Orbit: {e}");
+                                    log_error!("Orbit: {e}");
                                 }
                             });
                         }
@@ -289,7 +289,7 @@ pub fn run_tracker(db: Arc<Db>, app: tauri::AppHandle) -> tauri::async_runtime::
                     }
                 };
                 if let Err(e) = app.emit(name, event) {
-                    eprintln!("Orbit: {e}");
+                    log_error!("Orbit: {e}");
                 }
             }
         }

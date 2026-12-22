@@ -254,6 +254,7 @@ export const splitSource = (sourceId: number) =>
 export const launchGame = (id: number) => invoke<void>("launch_game", { id });
 export const openGameFolder = (id: number) =>
   invoke<void>("open_game_folder", { id });
+export const openLogFolder = () => invoke<void>("open_log_folder");
 export const detectPcSpecs = () =>
   invoke<SetupItem[]>("detect_pc_specs");
 export const installGame = (id: number) => invoke<void>("install_game", { id });

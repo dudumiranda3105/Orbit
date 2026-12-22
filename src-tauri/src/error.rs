@@ -23,7 +23,10 @@ pub type AppResult<T> = Result<T, AppError>;
 /// Os comandos do Tauri devolvem o erro ao frontend como texto.
 impl Serialize for AppError {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.to_string())
+        // Único ponto por onde passa todo erro de comando mostrado na tela.
+        let message = self.to_string();
+        crate::logfile::record(&format!("Comando: {message}"));
+        serializer.serialize_str(&message)
     }
 }
 

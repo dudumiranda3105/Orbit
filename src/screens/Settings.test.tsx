@@ -295,7 +295,7 @@ it("gerencia pastas, notificações, sobre e barra de sincronização", async ()
   // Sobre
   expect(screen.getByText(/0\.1\.0/)).toBeTruthy();
   expect(screen.getByText(/MIT/)).toBeTruthy();
-  expect(screen.getByText("Seus dados ficam só neste PC.")).toBeTruthy();
+  expect(screen.getByText(/Sua biblioteca e suas conquistas ficam neste PC/)).toBeTruthy();
 
   // Barra de progresso enquanto sync-progress != idle
   expect(screen.queryByRole("progressbar")).toBeNull();
@@ -387,4 +387,12 @@ it("oculta a configuração inicial fora do desenvolvimento", async () => {
   } finally {
     vi.unstubAllEnvs();
   }
+});
+
+it("abre a pasta do registro de erros e explica o que sai do PC", async () => {
+  setup();
+  fireEvent.click(await screen.findByRole("button", { name: "Abrir pasta" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("open_log_folder"));
+  expect(screen.getByText(/nome e bio vão para a nuvem/i)).toBeTruthy();
+  expect(screen.queryByText("Seus dados ficam só neste PC.")).toBeNull();
 });
