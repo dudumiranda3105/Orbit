@@ -471,6 +471,7 @@ const CLOUD_EXPIRED =
 export async function saveCloudProfile(patch: {
   username?: string;
   bio?: string;
+  avatar_url?: string;
 }): Promise<CloudSaveResult> {
   const active = getStoredSession();
   const cfg = getSupabaseConfig();
@@ -507,4 +508,71 @@ export async function saveCloudProfile(patch: {
   }
   window.dispatchEvent(new Event("orbit-cloud-ok"));
   return { ok: true };
+}
+
+const AVATAR_SYNC_KEY = "orbit.discord.avatar.sync";
+
+export async function uploadCloudAvatar(
+  bytes: Uint8Array,
+  contentType: string,
+  ext: string,
+): Promise<string | null> {
+  const cfg = getSupabaseConfig();
+  if (!cfg) return null;
+  let session = getStoredSession();
+  if (!session) return null;
+  if (session.expiresAt <= nowSec() + 15) {
+    session = await ensureFreshSession();
+    if (!session) return null;
+  }
+  const cleanExt = ext.replace(/[^a-z0-9]/gi, "").toLowerCase() || "png";
+  const path = `${session.user.id}/avatar.${cleanExt}`;
+  const res = await fetch(`${cfg.url}/storage/v1/object/avatars/${path}`, {
+    method: "POST",
+    headers: {
+      apikey: cfg.anonKey,
+      Authorization: `Bearer ${session.accessToken}`,
+      "Content-Type": contentType,
+      "x-upsert": "true",
+    },
+    body: new Blob([new Uint8Array(bytes)], { type: contentType }),
+  });
+  if (!res.ok) return null;
+  return `${cfg.url}/storage/v1/object/public/avatars/${path}?v=${Date.now()}`;
+}
+
+export async function syncOrbitAvatarToDiscord(force = false): Promise<void> {
+  const session = getStoredSession();
+  const cfg = getSupabaseConfig();
+  if (!session || !cfg) return;
+  try {
+    const { invoke, isTauri } = await import("@tauri-apps/api/core");
+    if (!isTauri()) return;
+    const file = await invoke<{
+      bytes: number[];
+      contentType: string;
+      ext: string;
+      source: string;
+    } | null>("read_avatar_file");
+    if (!file) {
+      if (force) {
+        await invoke("set_discord_avatar_url", { url: null });
+        localStorage.removeItem(AVATAR_SYNC_KEY);
+      }
+      return;
+    }
+    const cacheVal = `${session.user.id}|${file.source}`;
+    if (!force && localStorage.getItem(AVATAR_SYNC_KEY) === cacheVal) return;
+    const publicUrl = await uploadCloudAvatar(
+      new Uint8Array(file.bytes),
+      file.contentType,
+      file.ext,
+    );
+    if (!publicUrl) return;
+    await saveCloudProfile({ avatar_url: publicUrl });
+    await invoke("set_discord_avatar_url", { url: publicUrl });
+    localStorage.setItem(AVATAR_SYNC_KEY, cacheVal);
+  } catch {
+    // silently skip when offline or avatar > 2MB
+  }
 }

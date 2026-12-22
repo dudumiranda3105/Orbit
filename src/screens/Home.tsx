@@ -1,12 +1,13 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
 import {
   Play,
   DownloadSimple,
   GameController,
+  Clock,
   Trophy,
-} from "@phosphor-icons/react";
+} from "../components/OrbitActionIcons";
 import {
   home,
   launchGame,
@@ -111,10 +112,12 @@ export function Banner({
       {detail ? (
         <div className="stats">
           <div>
+            <Clock size={22} aria-hidden="true" />
             <span className="num">{formatHours(g.minutes)}</span>
             <span>jogadas</span>
           </div>
           <div>
+            <Trophy size={22} aria-hidden="true" />
             <span className="num">
               {g.unlocked} de {g.total}
             </span>
@@ -152,6 +155,7 @@ function ClosedOrbitCard({
         {currentSrc ? (
           <img
             loading="lazy"
+            decoding="async"
             src={media(currentSrc)}
             alt={g.name}
             onError={() => setTryIndex((i) => i + 1)}
@@ -183,6 +187,7 @@ function RecentUnlockItem({ ach: a }: { ach: AchievementView }) {
         <img
           className="ico"
           loading="lazy"
+          decoding="async"
           src={media(a.icon)}
           alt=""
           onError={() => setImgError(true)}
@@ -212,9 +217,13 @@ function RecentUnlockItem({ ach: a }: { ach: AchievementView }) {
 
 export function Home() {
   const client = useQueryClient();
+  const refresh = useCallback(() => {
+    void client.invalidateQueries();
+  }, [client]);
   const { data, error, refetch } = useQuery({
     queryKey: ["home"],
     queryFn: home,
+    refetchOnMount: "always",
   });
 
   if (error)
@@ -255,11 +264,7 @@ export function Home() {
           {continueList.length ? (
             <div className="home-shelf">
               {continueList.slice(0, 7).map((g) => (
-                <Cover
-                  key={g.id}
-                  game={g}
-                  onChange={() => client.invalidateQueries()}
-                />
+                <Cover key={g.id} game={g} onChange={refresh} />
               ))}
             </div>
           ) : (

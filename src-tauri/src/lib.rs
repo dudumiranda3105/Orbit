@@ -1,6 +1,7 @@
 mod artwork;
 mod commands;
 mod db;
+mod discord;
 mod emu;
 mod error;
 mod merge;
@@ -60,6 +61,7 @@ fn style_main_window(app: &AppHandle) {
 fn style_main_window(_app: &AppHandle) {}
 fn reveal(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
+        let _ = w.emit("orbit-reveal", ());
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
@@ -67,7 +69,7 @@ fn reveal(app: &AppHandle) {
 }
 fn unlocked(app: &AppHandle, events: Vec<watcher::NewUnlock>) -> AppResult<()> {
     let state = app.state::<Runtime>();
-    dispatch(
+    let res = dispatch(
         &state.db,
         events,
         |name, value| {
@@ -78,7 +80,9 @@ fn unlocked(app: &AppHandle, events: Vec<watcher::NewUnlock>) -> AppResult<()> {
             }
         },
         |a, s| toast::show(app, a, s),
-    )
+    );
+    state.discord.notify();
+    res
 }
 
 fn dispatch(
@@ -115,6 +119,10 @@ fn refresh_folders(
 fn background(handle: AppHandle) {
     let state = handle.state::<Runtime>();
     let db = state.db.clone();
+    let rpc = state.discord.clone();
+    if let Ok(dir) = handle.path().app_data_dir() {
+        discord::run_worker(db.clone(), rpc, dir);
+    }
     tracker::run_tracker(db.clone(), handle.clone());
     tauri::async_runtime::spawn(async move {
         if let Err(e) = refresh_folders(&handle.state::<Runtime>().watcher, || {
@@ -122,19 +130,13 @@ fn background(handle: AppHandle) {
         }) {
             eprintln!("Orbit: {e}");
         }
-        if let Err(e) = commands::synchronize(handle.clone(), true).await {
+        if let Err(e) = commands::synchronize(handle.clone(), true, false).await {
             eprintln!("Orbit: {e}");
         }
         loop {
-            tokio::time::sleep(std::time::Duration::from_secs(1800)).await;
-            let active = handle.state::<Runtime>().playing.lock().unwrap().clone();
-            if active.iter().any(|(id, source)| {
-                db::games::sources_of(&db, *id)
-                    .is_ok_and(|s| s.iter().any(|v| v.id == *source && v.kind == "steam"))
-            }) {
-                if let Err(e) = commands::synchronize(handle.clone(), false).await {
-                    eprintln!("Orbit: {e}");
-                }
+            tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+            if let Err(e) = commands::synchronize(handle.clone(), false, false).await {
+                eprintln!("Orbit: {e}");
             }
         }
     });
@@ -157,6 +159,8 @@ pub fn run() {
             commands::update_game,
             commands::split_source,
             commands::launch_game,
+            commands::open_game_folder,
+            commands::detect_pc_specs,
             commands::install_game,
             commands::recent_unlocks,
             commands::unlock_timeline,
@@ -167,8 +171,14 @@ pub fn run() {
             commands::get_stats,
             commands::get_settings,
             commands::set_settings,
+            commands::set_discord_screen,
+            commands::read_avatar_file,
+            commands::set_discord_avatar_url,
             commands::unlink_steam_account,
             commands::set_secret,
+            commands::steam_family_qr_begin,
+            commands::steam_family_qr_poll,
+            commands::steam_family_disconnect,
             commands::account_status,
             commands::list_folders,
             commands::add_folder,
@@ -198,6 +208,7 @@ pub fn run() {
                 db,
                 watcher: Mutex::new(Some(w)),
                 playing: Mutex::new(vec![]),
+                discord: Arc::new(discord::DiscordRpc::new()),
                 syncing: tokio::sync::Mutex::new(()),
             });
             let open = MenuItem::with_id(app, "open", "Abrir Orbit", true, None::<&str>)?;
@@ -230,6 +241,9 @@ pub fn run() {
                 eprintln!("Orbit: {e}");
             }
             style_main_window(app.handle());
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.center();
+            }
             if !std::env::args().any(|a| a == "--hidden") {
                 reveal(app.handle());
             }

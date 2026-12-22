@@ -72,7 +72,7 @@ pub async fn enrich(
                 continue;
             }
             tx.execute("INSERT INTO achievements(game_id,api_name,name,description,icon,icon_gray)
-                VALUES(?,?,?,?,?,?) ON CONFLICT(game_id,api_name) DO UPDATE SET
+                VALUES(?,?,?,?,?,?) ON CONFLICT(game_id,api_name COLLATE NOCASE) DO UPDATE SET
                 name=CASE WHEN achievements.name=achievements.api_name THEN excluded.name ELSE achievements.name END,
                 description=coalesce(nullif(achievements.description,''),excluded.description),
                 icon=coalesce(achievements.icon,excluded.icon),

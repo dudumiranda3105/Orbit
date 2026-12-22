@@ -37,6 +37,7 @@ pub fn recent(db: &Db, limit: usize) -> AppResult<Vec<SessionRow>> {
     let conn = db.conn();
     let mut st = conn.prepare(
         "SELECT id, game_id, source_id, started_at, ended_at FROM sessions
+         WHERE EXISTS (SELECT 1 FROM games WHERE games.id=sessions.game_id)
          ORDER BY started_at DESC, id DESC LIMIT ?1",
     )?;
     let rows = st

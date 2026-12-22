@@ -12,7 +12,7 @@ use crate::{
         steam_local,
     },
     stats,
-    sync::{self, StorePaths, SyncDeps},
+    sync::{self, SteamSyncScope, StorePaths, SyncDeps},
     toast, tracker,
     watcher::AchievementWatcher,
     AppError, AppResult,
@@ -31,11 +31,22 @@ pub struct Runtime {
     pub watcher: Mutex<Option<AchievementWatcher>>,
     /// Pares (jogo, origem) para distinguir instalações diferentes do mesmo jogo.
     pub playing: Mutex<Vec<(i64, i64)>>,
+    pub discord: Arc<crate::discord::DiscordRpc>,
     pub syncing: tokio::sync::Mutex<()>,
 }
 type App<'a> = State<'a, Runtime>;
 fn err(e: impl std::fmt::Display) -> AppError {
     AppError::Parse(e.to_string())
+}
+fn default_discord_rpc() -> bool {
+    true
+}
+fn default_discord_rpc_mode() -> String {
+    "auto".into()
+}
+pub(crate) const DEFAULT_DISCORD_APP_ID: &str = "1584014895001632900";
+fn default_discord_app_id() -> Option<String> {
+    Some(DEFAULT_DISCORD_APP_ID.into())
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -51,6 +62,12 @@ pub struct Settings {
     pub steam_id: Option<String>,
     #[serde(default)]
     pub steam_locked: bool,
+    #[serde(default = "default_discord_rpc")]
+    pub discord_rpc: bool,
+    #[serde(default = "default_discord_rpc_mode")]
+    pub discord_rpc_mode: String,
+    #[serde(default = "default_discord_app_id")]
+    pub discord_app_id: Option<String>,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -65,6 +82,9 @@ impl Default for Settings {
             autostart: true,
             steam_id: None,
             steam_locked: false,
+            discord_rpc: true,
+            discord_rpc_mode: "auto".into(),
+            discord_app_id: default_discord_app_id(),
         }
     }
 }
@@ -126,6 +146,7 @@ fn views(db: &Db, items: Vec<AchRow>) -> AppResult<Vec<AchievementView>> {
 #[serde(rename_all = "camelCase")]
 pub struct Filter {
     source: Option<String>,
+    steam_origin: Option<String>,
     installed_only: bool,
     include_hidden: bool,
     sort: String,
@@ -133,6 +154,8 @@ pub struct Filter {
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct GameCard {
+    #[serde(skip)]
+    steam_history: bool,
     id: i64,
     name: String,
     steam_appid: Option<i64>,
@@ -144,13 +167,28 @@ pub struct GameCard {
     unlocked: i64,
     total: i64,
     complete: bool,
+    finished: bool,
+    folder: Option<String>,
     last_played: Option<i64>,
+    shared_by: Vec<crate::db::family::FamilyOwner>,
 }
 fn card(db: &Db, g: &games::GameRow) -> AppResult<GameCard> {
-    let mut sources = games::sources_of(db, g.id)?;
+    let shared_by = crate::db::family::for_game(db, g.id)?;
+    card_with_owners(db, g, shared_by)
+}
+fn card_with_owners(
+    db: &Db,
+    g: &games::GameRow,
+    shared_by: Vec<crate::db::family::FamilyOwner>,
+) -> AppResult<GameCard> {
+    let sources = games::sources_of(db, g.id)?;
     let installed = sources.iter().any(|s| s.installed && s.kind != "emu");
-    sources.sort_by(|a, b| a.kind.cmp(&b.kind));
-    sources.dedup_by(|a, b| a.kind == b.kind);
+    let mut source_kinds = sources
+        .iter()
+        .flat_map(games::source_kinds)
+        .collect::<Vec<_>>();
+    source_kinds.sort();
+    source_kinds.dedup();
     let (total, unlocked, mut last_played): (i64, i64, Option<i64>) = db.conn().query_row(
         "SELECT count(a.id), count(u.achievement_id),
           (SELECT max(ended_at) FROM sessions WHERE game_id=?1)
@@ -163,6 +201,7 @@ fn card(db: &Db, g: &games::GameRow) -> AppResult<GameCard> {
         last_played = last_played.max(settings::get(db, &key)?);
     }
     Ok(GameCard {
+        steam_history: sources.iter().any(|s| s.kind == "steam" && s.steam_origin == "history"),
         id: g.id,
         name: g.name.clone(),
         steam_appid: g.steam_appid,
@@ -170,18 +209,36 @@ fn card(db: &Db, g: &games::GameRow) -> AppResult<GameCard> {
             .cover
             .clone()
             .or_else(|| g.steam_appid.map(|id| artwork::steam_art(id as u32).cover)),
-        sources: sources.into_iter().map(|s| s.kind).collect(),
+        sources: source_kinds,
         installed,
         hidden: g.hidden,
         minutes: games::minutes(db, g.id)?,
         total,
         unlocked,
         complete: total > 0 && unlocked == total,
+        finished: g.finished,
+        folder: sources.iter().find_map(|s| s.install_dir.clone()),
         last_played,
+        shared_by,
     })
 }
+const NON_GAME_STEAM_APPIDS: &[i64] = &[
+    431960,  // Wallpaper Engine
+    1905180, // OBS Studio
+];
+
+fn is_non_game(g: &games::GameRow) -> bool {
+    g.steam_appid
+        .is_some_and(|id| NON_GAME_STEAM_APPIDS.contains(&id))
+        || matches!(
+            g.norm_name.as_str(),
+            "wallpaper engine" | "obs studio"
+        )
+}
+
 fn cards(db: &Db, f: Filter) -> AppResult<Vec<GameCard>> {
     let mut list = vec![];
+    let mut owners_by_game = crate::db::family::all_by_game(db)?;
     for g in games::list(
         db,
         &games::GameFilter {
@@ -189,11 +246,26 @@ fn cards(db: &Db, f: Filter) -> AppResult<Vec<GameCard>> {
             ..Default::default()
         },
     )? {
-        let c = card(db, &g)?;
+        if is_non_game(&g) {
+            continue;
+        }
+        let shared_by = owners_by_game.remove(&g.id).unwrap_or_default();
+        let c = card_with_owners(db, &g, shared_by)?;
         if (!f.installed_only || c.installed)
             && f.source.as_ref().is_none_or(|s| {
-                c.sources.contains(s)
+                (s == "steam"
+                    && c.sources.iter().any(|kind| {
+                        kind == "steam" || kind == "steam_family"
+                    }))
+                    || c.sources.contains(s)
                     || (s == "folder" && c.sources.iter().any(|kind| kind == "manual"))
+            })
+            && f.steam_origin.as_ref().is_none_or(|origin| {
+                c.sources.iter().any(|kind| {
+                    (origin == "own" && kind == "steam" && !c.steam_history)
+                        || (origin == "history" && c.steam_history)
+                        || (origin == "family" && kind == "steam_family")
+                })
             })
         {
             list.push(c);
@@ -218,6 +290,32 @@ fn detail(db: &Db, id: i64) -> AppResult<Value> {
         [id],
         |r| r.get(0),
     )?;
+    let last_session: Option<(i64, i64)> = db
+        .conn()
+        .query_row(
+            "SELECT started_at, ended_at FROM sessions WHERE game_id=? ORDER BY ended_at DESC LIMIT 1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok();
+    let last_session_json = if let Some((started_at, ended_at)) = last_session {
+        let minutes = ((ended_at - started_at).max(0) + 59) / 60;
+        let unlocks: i64 = db.conn().query_row(
+            "SELECT count(*) FROM unlocks u
+             JOIN achievements a ON a.id = u.achievement_id
+             WHERE a.game_id = ?1 AND u.unlocked_at BETWEEN ?2 AND ?3",
+            rusqlite::params![id, started_at, ended_at],
+            |r| r.get(0),
+        )?;
+        json!({
+            "startedAt": started_at,
+            "endedAt": ended_at,
+            "minutes": minutes,
+            "unlocks": unlocks,
+        })
+    } else {
+        Value::Null
+    };
     let achievements = views(db, achievements::for_game(db, id)?)?;
     let rarest = achievements
         .iter()
@@ -232,13 +330,15 @@ fn detail(db: &Db, id: i64) -> AppResult<Value> {
         "hero": g.hero.or_else(|| art.as_ref().map(|a| a.hero.clone())),
         "logo": g.logo.or_else(|| art.map(|a| a.logo)),
         "finished": g.finished, "rating": g.rating, "favoriteRank": g.favorite_rank,
-        "hidden": g.hidden, "firstPlayed": first,
+        "hidden": g.hidden, "firstPlayed": first, "lastSession": last_session_json,
         "folder": list.iter().find_map(|s| s.install_dir.as_ref()),
         "rarest": rarest, "achievements": achievements,
-        "sourceList": list.iter().map(|s| json!({
-            "id": s.id, "kind": s.kind, "storeId": s.store_id,
-            "installDir": s.install_dir, "exePath": s.exe_path
-        })).collect::<Vec<_>>(),
+        "sourceList": list.iter().flat_map(|s| {
+            games::source_kinds(s).into_iter().map(|kind| json!({
+                "id": s.id, "kind": kind, "storeId": s.store_id,
+                "installDir": s.install_dir, "exePath": s.exe_path
+            }))
+        }).collect::<Vec<_>>(),
         "epicNotice": c.sources.iter().any(|s| s == "epic") && achievements.is_empty()
     });
     v.as_object_mut()
@@ -384,6 +484,107 @@ pub fn launch_game(state: App, id: i64) -> AppResult<()> {
     tracker::launch(&state.db, id)
 }
 #[tauri::command(async)]
+pub fn detect_pc_specs() -> AppResult<Vec<Value>> {
+    use sysinfo::{Disks, System};
+    let mut items: Vec<Value> = Vec::new();
+
+    let mut sys = System::new_all().map_err(err)?;
+    sys.refresh_cpu_all();
+    sys.refresh_memory();
+
+    if let Some(cpu) = sys.cpus().first() {
+        let brand = cpu.brand().trim();
+        if !brand.is_empty() {
+            items.push(json!({
+                "icon": "cpu",
+                "name": brand,
+                "kind": "Processador",
+            }));
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(out) = std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name",
+            ])
+            .output()
+        {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                let gpus: Vec<&str> = text
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .collect();
+                let picked = gpus
+                    .iter()
+                    .copied()
+                    .find(|n| !n.to_lowercase().contains("basic") && !n.to_lowercase().contains("parsec"))
+                    .or_else(|| gpus.first().copied());
+                if let Some(gpu) = picked {
+                    items.push(json!({
+                        "icon": "graphics-card",
+                        "name": gpu,
+                        "kind": "Placa de vídeo",
+                    }));
+                }
+            }
+        }
+    }
+
+    let total_gb = (sys.total_memory() as f64 / (1024.0 * 1024.0 * 1024.0)).round() as u64;
+    if total_gb > 0 {
+        items.push(json!({
+            "icon": "memory",
+            "name": format!("{total_gb} GB RAM"),
+            "kind": "Memória",
+        }));
+    }
+
+    let disks = Disks::new_with_refreshed_list().map_err(err)?;
+    let total_disk_bytes: u64 = disks.iter().map(|d| d.total_space()).sum();
+    if total_disk_bytes > 0 {
+        let gb = total_disk_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+        let label = if gb >= 1000.0 {
+            format!("{:.1} TB", gb / 1024.0)
+        } else {
+            format!("{:.0} GB", gb)
+        };
+        items.push(json!({
+            "icon": "hard-drives",
+            "name": format!("{label} total"),
+            "kind": "Armazenamento",
+        }));
+    }
+
+    Ok(items)
+}
+
+#[tauri::command(async)]
+pub fn open_game_folder(state: App, id: i64) -> AppResult<()> {
+    let sources = games::sources_of(&state.db, id)?;
+    let Some(folder) = sources.into_iter().find_map(|s| s.install_dir) else {
+        return Err(err("Pasta do jogo não definida"));
+    };
+    let path = Path::new(&folder);
+    if !path.exists() {
+        return Err(err("Pasta do jogo não encontrada no disco"));
+    }
+    #[cfg(target_os = "windows")]
+    std::process::Command::new("explorer")
+        .arg(path)
+        .spawn()
+        .map_err(err)?;
+    #[cfg(not(target_os = "windows"))]
+    let _ = path;
+    Ok(())
+}
+#[tauri::command(async)]
 pub fn install_game(state: App, id: i64) -> AppResult<()> {
     tracker::install(&state.db, id)
 }
@@ -483,13 +684,10 @@ pub fn get_profile(state: App) -> AppResult<Value> {
     let list = cards(db, Filter::default())?;
     let mut fav = vec![];
     let mut recent = vec![];
-    let mut accounts = vec![];
+    let steam_id = prefs(db)?.steam_id.filter(|id| !id.trim().is_empty());
+    let accounts = if steam_id.is_some() { vec!["steam"] } else { vec![] };
+    let steam_name = steam_id.as_deref().and_then(local_steam_name);
     for c in &list {
-        for s in &c.sources {
-            if !accounts.contains(s) {
-                accounts.push(s.clone());
-            }
-        }
         let g = games::get(db, c.id)?;
         if let Some(rank) = g.favorite_rank {
             fav.push((rank, c));
@@ -506,7 +704,7 @@ pub fn get_profile(state: App) -> AppResult<Value> {
     let (played,finished):(i64,i64)=db.conn().query_row("SELECT count(*),coalesce(sum(finished),0) FROM games WHERE hidden=0 AND id IN (SELECT game_id FROM sessions WHERE strftime('%Y',ended_at,'unixepoch','localtime')=?1 UNION SELECT game_id FROM steam_deltas WHERE substr(day,1,4)=?1)",[today.year().to_string()],|r|Ok((r.get(0)?,r.get(1)?)))?;
     Ok(json!({
         "name": p.name, "avatar": p.avatar, "banner": p.banner, "bio": p.bio,
-        "accounts": accounts, "counts": stats::totals(db)?,
+        "accounts": accounts, "accountNames": {"steam": steam_name}, "counts": stats::totals(db)?,
         "favorites": fav.into_iter().map(|f| f.1).collect::<Vec<_>>(),
         "recent": recent, "trophies": views(db, stats::rarest_unlocked(db, 6)?)?,
         "playingNow": list.iter().find(|g| active.iter().any(|(id, _)| *id == g.id)),
@@ -570,6 +768,85 @@ pub fn get_stats(state: App) -> AppResult<Value> {
 pub fn get_settings(state: App) -> AppResult<Settings> {
     prefs(&state.db)
 }
+#[tauri::command(async)]
+pub fn set_discord_screen(state: App, path: String) -> AppResult<()> {
+    state.discord.set_screen(&path);
+    Ok(())
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AvatarFile {
+    pub bytes: Vec<u8>,
+    pub content_type: String,
+    pub ext: String,
+    pub source: String,
+}
+#[tauri::command(async)]
+pub fn read_avatar_file(app: AppHandle, state: App) -> AppResult<Option<AvatarFile>> {
+    let Some(raw) = profile::get(&state.db)?.avatar else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with("https://")
+        || trimmed.starts_with("http://")
+    {
+        return Ok(None);
+    }
+    let allowed_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(err)?
+        .join("images")
+        .canonicalize()
+        .map_err(err)?;
+    let path = std::path::PathBuf::from(trimmed)
+        .canonicalize()
+        .map_err(err)?;
+    if !path.starts_with(&allowed_dir) {
+        return Err(err("Caminho de avatar inválido"));
+    }
+    let ext = path
+        .extension()
+        .and_then(|v| v.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let content_type = match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        _ => return Err(err("Formato de avatar não suportado")),
+    };
+    let meta = std::fs::metadata(&path)?;
+    if meta.len() > 2 * 1024 * 1024 {
+        return Err(err("A foto de perfil passa de 2 MB para enviar ao Discord"));
+    }
+    let bytes = std::fs::read(&path)?;
+    Ok(Some(AvatarFile {
+        bytes,
+        content_type: content_type.into(),
+        ext: if ext == "jpeg" { "jpg".into() } else { ext },
+        source: trimmed.to_string(),
+    }))
+}
+#[tauri::command(async)]
+pub fn set_discord_avatar_url(state: App, url: Option<String>) -> AppResult<()> {
+    match url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(u) if u.starts_with("https://") || u.starts_with("http://") => {
+            settings::set(&state.db, "discordAvatarUrl", &u.to_string())?;
+        }
+        Some(_) => return Err(err("URL do avatar inválida")),
+        None => {
+            state
+                .db
+                .conn()
+                .execute("DELETE FROM settings WHERE key = 'discordAvatarUrl'", [])?;
+        }
+    }
+    state.discord.notify();
+    Ok(())
+}
 pub fn autostart(app: &AppHandle, enabled: bool) -> AppResult<()> {
     use tauri_plugin_autostart::ManagerExt;
     let manager = app.autolaunch();
@@ -598,11 +875,22 @@ fn merge_settings_patch(old: &Settings, patch: &Value) -> AppResult<Settings> {
             "top-right" | "bottom-left" | "bottom-right"
         )
         || !matches!(s.start_screen.as_str(), "home" | "library")
+        || !matches!(s.discord_rpc_mode.as_str(), "auto" | "non_steam" | "all")
         || s.accent.len() != 7
         || !s.accent.starts_with('#')
         || !s.accent[1..].bytes().all(|b| b.is_ascii_hexdigit())
     {
         return Err(err("Configuração inválida"));
+    }
+    if let Some(id) = s.discord_app_id.as_deref() {
+        let trimmed = id.trim();
+        if trimmed.is_empty() {
+            s.discord_app_id = None;
+        } else if !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(err("Application ID do Discord deve conter apenas números"));
+        } else {
+            s.discord_app_id = Some(trimmed.to_string());
+        }
     }
     if let Some(id) = s.steam_id.as_deref() {
         let trimmed = id.trim();
@@ -644,7 +932,9 @@ pub async fn set_settings(app: AppHandle, state: App<'_>, patch: Value) -> AppRe
     if old.autostart != s.autostart {
         autostart(&app, s.autostart)?;
     }
-    settings::set(&state.db, "settings", &s)
+    settings::set(&state.db, "settings", &s)?;
+    state.discord.notify();
+    Ok(())
 }
 fn unlink_steam_inner(db: &Db) -> AppResult<()> {
     let mut s = prefs(db)?;
@@ -654,7 +944,7 @@ fn unlink_steam_inner(db: &Db) -> AppResult<()> {
     let tx = conn.transaction()?;
     tx.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('settings',?1),('steamAutoPickDisabled','true')",
         [serde_json::to_string(&s).map_err(err)?])?;
-    tx.execute("DELETE FROM settings WHERE key='steamSyncError'", [])?;
+    tx.execute("DELETE FROM settings WHERE key IN ('steamSyncError', 'steamQueuedFullSync')", [])?;
     tx.commit()?;
     Ok(())
 }
@@ -666,13 +956,57 @@ pub async fn unlink_steam_account(state: App<'_>) -> AppResult<()> {
 }
 
 fn steam() -> AppResult<Option<SteamApi>> {
+    let family_token = secrets::get(SecretKey::SteamFamilyToken)?;
     Ok(secrets::get(SecretKey::SteamApiKey)?
-        .map(|key| SteamApi::new("https://api.steampowered.com", key)))
+        .map(|key| SteamApi::new("https://api.steampowered.com", key).with_family_token(family_token)))
+}
+#[tauri::command(async)]
+pub async fn steam_family_qr_begin() -> AppResult<crate::sources::steam_auth::QrSession> {
+    crate::sources::steam_auth::SteamAuthClient::default()
+        .begin_qr()
+        .await
+}
+#[tauri::command(async)]
+pub async fn steam_family_qr_poll(client_id: String, request_id: String) -> AppResult<Value> {
+    match crate::sources::steam_auth::SteamAuthClient::default()
+        .poll_qr(&client_id, &request_id)
+        .await?
+    {
+        crate::sources::steam_auth::QrPollResult::Pending {
+            new_client_id,
+            new_challenge_url,
+            had_remote_interaction,
+        } => Ok(json!({
+            "status": "pending",
+            "newClientId": new_client_id,
+            "newChallengeUrl": new_challenge_url,
+            "hadRemoteInteraction": had_remote_interaction,
+        })),
+        crate::sources::steam_auth::QrPollResult::Approved {
+            account_name,
+            refresh_token,
+            access_token,
+        } => {
+            secrets::set(SecretKey::SteamFamilyRefreshToken, refresh_token.trim())?;
+            secrets::set(SecretKey::SteamFamilyToken, access_token.trim())?;
+            Ok(json!({
+                "status": "approved",
+                "accountName": account_name,
+            }))
+        }
+    }
+}
+#[tauri::command(async)]
+pub fn steam_family_disconnect() -> AppResult<()> {
+    let _ = secrets::delete(SecretKey::SteamFamilyToken);
+    let _ = secrets::delete(SecretKey::SteamFamilyRefreshToken);
+    Ok(())
 }
 #[tauri::command(async)]
 pub fn set_secret(key: String, value: String) -> AppResult<()> {
     let key = match key.as_str() {
         "steamApiKey" => SecretKey::SteamApiKey,
+        "steamFamilyToken" => SecretKey::SteamFamilyToken,
         "steamGridDbKey" => SecretKey::SteamGridDbKey,
         _ => return Err(err("Credencial inválida")),
     };
@@ -685,6 +1019,13 @@ pub fn set_secret(key: String, value: String) -> AppResult<()> {
 #[cfg(test)]
 fn steam_status(key: bool, user: Option<&str>, count: i64) -> Value {
     steam_status_detail(key, user, count, None, None)
+}
+fn local_steam_name(id: &str) -> Option<String> {
+    let dir = steam_local::find_steam_dir()?;
+    steam_local::list_users(&dir).into_iter()
+        .find(|user| user.steam_id == id)
+        .map(|user| user.persona_name)
+        .filter(|name| !name.trim().is_empty())
 }
 fn steam_status_detail(
     key: bool,
@@ -702,6 +1043,11 @@ fn steam_status_detail(
         } else {
             ("not_found", "Informe o perfil da Steam".to_string())
         }
+    } else if !key {
+        (
+            "missing_key",
+            "Chave da Steam Web API necessária para jogos não instalados".to_string(),
+        )
     } else if let Some(err) = sync_error.filter(|s| !s.trim().is_empty()) {
         ("error", err.to_string())
     } else {
@@ -722,27 +1068,25 @@ pub fn account_status(state: App) -> AppResult<Vec<Value>> {
                 r.get(0)
             })?;
     let s = prefs(db)?;
-    let local_name = s.steam_id.as_deref().and_then(|id| {
-        steam_local::find_steam_dir()
-            .and_then(|dir| {
-                steam_local::list_users(&dir)
-                    .into_iter()
-                    .find(|u| u.steam_id == id)
-            })
-            .map(|u| u.persona_name)
-    });
+    let local_name = s.steam_id.as_deref().and_then(local_steam_name);
     let p = profile::get(db).ok();
     let display_name = local_name
         .as_deref()
         .or_else(|| p.as_ref().map(|v| v.name.as_str()));
-    let sync_error: Option<String> = settings::get(db, "steamSyncError")?;
-    let mut list = vec![steam_status_detail(
+    let sync_error = settings::get::<Option<String>>(db, "steamSyncError")?.flatten();
+    let mut steam_entry = steam_status_detail(
         steam()?.is_some(),
         s.steam_id.as_deref(),
         count,
         display_name,
         sync_error.as_deref(),
-    )];
+    );
+    let has_family_token = secrets::get(SecretKey::SteamFamilyToken)?.is_some()
+        || secrets::get(SecretKey::SteamFamilyRefreshToken)?.is_some();
+    if let Some(obj) = steam_entry.as_object_mut() {
+        obj.insert("hasFamilyToken".into(), json!(has_family_token));
+    }
+    let mut list = vec![steam_entry];
     for (kind, path) in [
         ("epic", epic::DEFAULT_MANIFESTS_DIR),
         ("gog", gog::DEFAULT_DB_PATH),
@@ -1071,12 +1415,16 @@ fn cache_local_steam_art(db: &Db, steam_dir: &Path, images_dir: &Path) -> AppRes
         let Some(appid) = g.steam_appid.and_then(|id| u32::try_from(id).ok()) else {
             continue;
         };
-        if g.cover.is_some() && g.hero.is_some() && g.logo.is_some() {
+        let needs_cover = g.cover.as_deref().is_none_or(|p| {
+            let path = Path::new(p);
+            path.is_absolute() && !path.is_file()
+        });
+        if !needs_cover && g.hero.is_some() && g.logo.is_some() {
             continue;
         }
         let art = steam_local::cached_art(steam_dir, appid);
         let mut patch = games::GamePatch::default();
-        if g.cover.is_none() {
+        if needs_cover {
             if let Some(path) = copy_slot(appid, "cover", "jpg", art.cover.as_deref()) {
                 patch.cover = Some(Some(path));
             }
@@ -1097,16 +1445,65 @@ fn cache_local_steam_art(db: &Db, steam_dir: &Path, images_dir: &Path) -> AppRes
     }
     Ok(())
 }
-pub async fn synchronize(app: AppHandle, local: bool) -> AppResult<()> {
+const STEAM_SYNC_GAP_SECONDS: i64 = 6 * 60 * 60;
+
+fn steam_sync_retry_at(db: &Db, now: i64) -> AppResult<Option<i64>> {
+    let last = match settings::get::<i64>(db, "steamLastSyncAttemptAt")? {
+        Some(last) => Some(last),
+        None => settings::get::<i64>(db, "steamLastSyncAt")?,
+    };
+    Ok(last
+        .map(|last| last.saturating_add(STEAM_SYNC_GAP_SECONDS))
+        .filter(|&retry_at| retry_at > now))
+}
+
+#[derive(serde::Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum SteamSyncResult {
+    Updated,
+    NoAccount,
+    Queued { retry_at: i64 },
+    CoolingDown { retry_at: i64 },
+}
+
+fn steam_sync_scope(
+    db: &Db,
+    user: &str,
+    now: i64,
+    full: bool,
+) -> AppResult<SteamSyncScope> {
+    if full {
+        return Ok(SteamSyncScope::Full);
+    }
+    let last = match settings::get::<(String, i64)>(db, "steamSyncCheckpoint")? {
+        Some((account, last)) if account == user => Some(last),
+        Some(_) => None,
+        None => settings::get::<i64>(db, "steamLastSyncAt")?,
+    };
+    // Sobrepõe as consultas recentes para cobrir atrasos na publicação da atividade.
+    Ok(last.map_or(SteamSyncScope::Full, |at| {
+        SteamSyncScope::RecentSince(at.min(now - 24 * 60 * 60))
+    }))
+}
+
+pub async fn synchronize(app: AppHandle, local: bool, full: bool) -> AppResult<SteamSyncResult> {
     let state = app.state::<Runtime>();
     let _guard = state.syncing.lock().await;
     let db = state.db.clone();
+    if !local {
+        if let Some(retry_at) = steam_sync_retry_at(&db, chrono::Utc::now().timestamp())? {
+            return Ok(SteamSyncResult::CoolingDown { retry_at });
+        }
+    }
     let progress = |p| {
         let _ = app.emit("sync-progress", p);
     };
-    let result: AppResult<()> = async {
+    let result: AppResult<SteamSyncResult> = async {
         let steam_dir = steam_local::find_steam_dir();
         let steam_id = ensure_local_steam_id(&db, steam_dir.as_deref())?;
+        if !local && steam_id.is_none() {
+            return Ok(SteamSyncResult::NoAccount);
+        }
         let images_dir = app.path().app_data_dir().ok().map(|d| d.join("images"));
         let mut deps = SyncDeps {
             db: db.clone(),
@@ -1120,45 +1517,86 @@ pub async fn synchronize(app: AppHandle, local: bool) -> AppResult<()> {
         };
         if local {
             sync::stores(&deps, progress)?;
-            if let (Some(sdir), Some(idir)) =
-                (deps.paths.steam_dir.as_deref(), images_dir.as_deref())
-            {
-                cache_local_steam_art(&db, sdir, idir)?;
+        }
+        if let (Some(dir), Some(user)) = (deps.paths.steam_dir.as_deref(), deps.steam_id.as_deref()) {
+            sync::import_family_collection(&deps, dir, user)?;
+            sync::cached_achievements(&db, dir, user)?;
+        }
+        if local || deps.steam_id.is_some() {
+            if let (Some(dir), Some(images)) = (deps.paths.steam_dir.as_deref(), images_dir.as_deref()) {
+                cache_local_steam_art(&db, dir, images)?;
             }
             let _ = app.emit("library-changed", ());
         }
-        deps.steam = steam()?;
+        let mut outcome = SteamSyncResult::NoAccount;
         if let Some(id) = &deps.steam_id {
-            if let Some(api) = &deps.steam {
-                if let Err(e) = seed_profile(&db, api, id).await {
-                    eprintln!("Orbit: {e}");
-                }
-                if let Err(e) = sync::steam_library(&deps, progress).await {
-                    let _ = settings::set(&db, "steamSyncError", &Some(e.to_string()));
-                    return Err(e);
-                }
+            let now = chrono::Utc::now().timestamp();
+            if let Some(retry_at) = steam_sync_retry_at(&db, now)? {
+                outcome = if full {
+                    settings::set(&db, "steamQueuedFullSync", id)?;
+                    SteamSyncResult::Queued { retry_at }
+                } else {
+                    SteamSyncResult::CoolingDown { retry_at }
+                };
             } else {
-                let public = SteamPublic::default();
-                if let Err(e) = seed_profile_public(&db, &public, id).await {
-                    eprintln!("Orbit: {e}");
+                let queued = settings::get::<Option<String>>(&db, "steamQueuedFullSync")?.flatten();
+                let scope = steam_sync_scope(&db, id, now, full || queued.as_ref() == Some(id))?;
+                settings::set(&db, "steamLastSyncAttemptAt", &now)?;
+                if queued.is_some() {
+                    settings::set::<Option<String>>(&db, "steamQueuedFullSync", &None)?;
                 }
-                if let Err(e) = sync::steam_public_sync(&deps, &public, progress).await {
-                    let _ = settings::set(&db, "steamSyncError", &Some(e.to_string()));
-                    return Err(e);
+                if let Ok(Some(refresh)) = secrets::get(SecretKey::SteamFamilyRefreshToken) {
+                    let needs_refresh = secrets::get(SecretKey::SteamFamilyToken)
+                        .ok()
+                        .flatten()
+                        .is_none_or(|tok| tok.trim().is_empty());
+                    if needs_refresh {
+                        if let Ok((new_access, new_refresh)) =
+                            crate::sources::steam_auth::SteamAuthClient::default()
+                                .refresh_access_token(&refresh, id)
+                                .await
+                        {
+                            let _ = secrets::set(SecretKey::SteamFamilyToken, new_access.trim());
+                            if let Some(r) = new_refresh {
+                                let _ = secrets::set(SecretKey::SteamFamilyRefreshToken, r.trim());
+                            }
+                        }
+                    }
                 }
+                deps.steam = steam()?;
+                if let Some(api) = &deps.steam {
+                    if let Err(e) = seed_profile(&db, api, id).await {
+                        eprintln!("Orbit: {e}");
+                    }
+                    if let Err(e) = sync::steam_library(&deps, scope, progress).await {
+                        let _ = settings::set(&db, "steamSyncError", &Some(e.to_string()));
+                        return Err(e);
+                    }
+                } else {
+                    let public = SteamPublic::default();
+                    if let Err(e) = seed_profile_public(&db, &public, id).await {
+                        eprintln!("Orbit: {e}");
+                    }
+                    if let Err(e) = sync::steam_public_sync(&deps, &public, scope, progress).await {
+                        let _ = settings::set(&db, "steamSyncError", &Some(e.to_string()));
+                        return Err(e);
+                    }
+                }
+                settings::set(&db, "steamSyncCheckpoint", &(id, now))?;
+                if let (Some(sdir), Some(idir)) =
+                    (deps.paths.steam_dir.as_deref(), images_dir.as_deref())
+                {
+                    let _ = cache_local_steam_art(&db, sdir, idir);
+                }
+                let _ = settings::set::<Option<String>>(&db, "steamSyncError", &None);
+                let _ = app.emit("library-changed", ());
+                outcome = SteamSyncResult::Updated;
             }
-            if let (Some(sdir), Some(idir)) =
-                (deps.paths.steam_dir.as_deref(), images_dir.as_deref())
-            {
-                let _ = cache_local_steam_art(&db, sdir, idir);
-            }
-            let _ = settings::set::<Option<String>>(&db, "steamSyncError", &None);
-            let _ = app.emit("library-changed", ());
         }
         if local
             && emu::metadata::enrich(
                 &db,
-                deps.steam.as_ref(),
+                steam()?.as_ref(),
                 deps.steam_id.as_deref(),
                 &SteamPublic::default(),
             )
@@ -1166,7 +1604,7 @@ pub async fn synchronize(app: AppHandle, local: bool) -> AppResult<()> {
         {
             let _ = app.emit("library-changed", ());
         }
-        Ok(())
+        Ok(outcome)
     }
     .await;
     progress(sync::SyncProgress {
@@ -1178,8 +1616,8 @@ pub async fn synchronize(app: AppHandle, local: bool) -> AppResult<()> {
     result
 }
 #[tauri::command]
-pub async fn sync_now(app: AppHandle) -> AppResult<()> {
-    synchronize(app, true).await
+pub async fn sync_now(app: AppHandle) -> AppResult<SteamSyncResult> {
+    synchronize(app, true, true).await
 }
 #[cfg(test)]
 mod tests {
@@ -1207,6 +1645,75 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].name, "B");
     }
+    #[test]
+    fn steam_sync_is_allowed_once_every_six_hours() {
+        let db = Db::open_in_memory().unwrap();
+        settings::set(&db, "steamLastSyncAt", &10_000_i64).unwrap();
+        assert_eq!(steam_sync_retry_at(&db, 10_000 + 21_599).unwrap(), Some(31_600));
+        assert_eq!(steam_sync_retry_at(&db, 10_000 + 21_600).unwrap(), None);
+        // Uma tentativa agora impede outra mesmo sem gravar um sucesso.
+        settings::set(&db, "steamLastSyncAttemptAt", &31_600_i64).unwrap();
+        assert_eq!(steam_sync_retry_at(&db, 10_000 + 21_601).unwrap(), Some(53_200));
+        assert_eq!(steam_sync_retry_at(&db, 10_000 + 2 * 21_600).unwrap(), None);
+    }
+
+    #[test]
+    fn automatic_steam_sync_uses_recent_activity_after_import() {
+        let db = Db::open_in_memory().unwrap();
+        let now = 200_000;
+        assert!(matches!(
+            steam_sync_scope(&db, "123", now, false).unwrap(),
+            SteamSyncScope::Full
+        ));
+        settings::set(&db, "steamLastSyncAt", &(now - 21_600)).unwrap();
+        assert!(matches!(
+            steam_sync_scope(&db, "123", now, false).unwrap(),
+            SteamSyncScope::RecentSince(113_600)
+        ));
+        settings::set(&db, "steamSyncCheckpoint", &("123", now - 100_000)).unwrap();
+        assert!(matches!(
+            steam_sync_scope(&db, "123", now, false).unwrap(),
+            SteamSyncScope::RecentSince(100_000)
+        ));
+        assert!(matches!(
+            steam_sync_scope(&db, "123", now, true).unwrap(),
+            SteamSyncScope::Full
+        ));
+        assert!(matches!(
+            steam_sync_scope(&db, "456", now, false).unwrap(),
+            SteamSyncScope::Full
+        ));
+    }
+    #[test]
+    fn steam_filter_combines_own_and_family_and_separates_origins() {
+        let db = Db::open_in_memory().unwrap();
+        games::upsert_source(&db, &games::NewSource::new("steam", "1", "Conta")).unwrap();
+        let mut family = games::NewSource::new("steam", "2", "Família");
+        family.steam_origin = "family".into();
+        games::upsert_source(&db, &family).unwrap();
+
+        let all = cards(
+            &db,
+            Filter {
+                source: Some("steam".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(all.len(), 2);
+
+        let family = cards(
+            &db,
+            Filter {
+                source: Some("steam".into()),
+                steam_origin: Some("family".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(family.len(), 1);
+        assert_eq!(family[0].name, "Família");
+    }
     #[tokio::test]
     async fn profile_defaults_to_steam_name_when_empty() {
         let db = Db::open_in_memory().unwrap();
@@ -1223,6 +1730,18 @@ mod tests {
         let ok = steam_status_detail(true, Some("1"), 31, Some("iSoft"), None);
         assert_eq!(ok["state"], "connected");
         assert_eq!(ok["detail"], "Conectado como iSoft, 31 jogos");
+        let missing = steam_status_detail(
+            false,
+            Some("1"),
+            31,
+            Some("iSoft"),
+            None,
+        );
+        assert_eq!(missing["state"], "missing_key");
+        assert_eq!(
+            missing["detail"],
+            "Chave da Steam Web API necessária para jogos não instalados"
+        );
         let err = steam_status_detail(
             true,
             Some("1"),

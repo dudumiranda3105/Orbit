@@ -35,6 +35,7 @@ pub struct NewSource {
     pub installed: bool,
     pub launch_uri: Option<String>,
     pub no_merge: bool,
+    pub steam_origin: String,
 }
 
 impl NewSource {
@@ -50,6 +51,7 @@ impl NewSource {
             installed: true,
             launch_uri: None,
             no_merge: false,
+            steam_origin: "own".into(),
         }
     }
 }
@@ -102,6 +104,7 @@ pub struct SourceRow {
     pub installed: bool,
     pub launch_uri: Option<String>,
     pub no_merge: bool,
+    pub steam_origin: String,
 }
 
 const GAME_COLS: &str = "id, name, norm_name, steam_appid, cover, hero, logo, hidden, finished, rating, favorite_rank, created_at";
@@ -147,8 +150,15 @@ pub(crate) fn upsert_in(tx: &rusqlite::Transaction<'_>, s: &NewSource) -> AppRes
                 "UPDATE sources SET
                    install_dir = CASE WHEN exe_user = 1 THEN install_dir ELSE ?2 END,
                    exe_path = CASE WHEN exe_user = 1 THEN exe_path ELSE ?3 END,
-                   installed = ?4, launch_uri = ?5 WHERE id = ?1",
-                params![id, s.install_dir, s.exe_path, s.installed, s.launch_uri],
+                   installed = ?4, launch_uri = ?5,
+                   steam_origin = CASE
+                     WHEN steam_origin = 'history' THEN ?6
+                     WHEN ?6 = 'history' THEN steam_origin
+                     WHEN steam_origin = ?6 OR steam_origin = 'own,family' THEN steam_origin
+                     ELSE 'own,family'
+                   END
+                 WHERE id = ?1",
+                params![id, s.install_dir, s.exe_path, s.installed, s.launch_uri, s.steam_origin],
             )?;
             id
         }
@@ -164,9 +174,9 @@ pub(crate) fn upsert_in(tx: &rusqlite::Transaction<'_>, s: &NewSource) -> AppRes
                 }
             };
             tx.execute(
-                "INSERT INTO sources (game_id, kind, store_id, install_dir, exe_path, installed, launch_uri, no_merge)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![game_id, s.kind, s.store_id, s.install_dir, s.exe_path, s.installed, s.launch_uri, s.no_merge],
+                "INSERT INTO sources (game_id, kind, store_id, install_dir, exe_path, installed, launch_uri, no_merge, steam_origin)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![game_id, s.kind, s.store_id, s.install_dir, s.exe_path, s.installed, s.launch_uri, s.no_merge, s.steam_origin],
             )?;
             tx.last_insert_rowid()
         }
@@ -234,7 +244,7 @@ pub fn update(db: &Db, id: i64, p: &GamePatch) -> AppResult<()> {
 pub fn sources_of(db: &Db, game_id: i64) -> AppResult<Vec<SourceRow>> {
     let conn = db.conn();
     let mut st = conn.prepare(
-        "SELECT id, game_id, kind, store_id, install_dir, exe_path, installed, launch_uri, no_merge
+        "SELECT id, game_id, kind, store_id, install_dir, exe_path, installed, launch_uri, no_merge, steam_origin
          FROM sources WHERE game_id = ?1 ORDER BY id",
     )?;
     let rows = st
@@ -249,10 +259,25 @@ pub fn sources_of(db: &Db, game_id: i64) -> AppResult<Vec<SourceRow>> {
                 installed: r.get(6)?,
                 launch_uri: r.get(7)?,
                 no_merge: r.get(8)?,
+                steam_origin: r.get(9)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(rows)
+}
+
+pub fn source_kinds(source: &SourceRow) -> Vec<String> {
+    if source.kind != "steam" {
+        return vec![source.kind.clone()];
+    }
+    let mut kinds = vec![];
+    if source.steam_origin == "history" || source.steam_origin.split(',').any(|v| v == "own") {
+        kinds.push("steam".into());
+    }
+    if source.steam_origin.split(',').any(|v| v == "family") {
+        kinds.push("steam_family".into());
+    }
+    kinds
 }
 
 #[cfg(test)]
@@ -284,6 +309,24 @@ mod tests {
         let b = upsert_source(&db, &NewSource::new("steam", "10", "Counter-Strike")).unwrap();
         assert_eq!(a, b);
         assert_eq!(list(&db, &GameFilter::default()).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn upsert_source_combines_steam_own_and_family_origins() {
+        let db = Db::open_in_memory().unwrap();
+        let own = NewSource::new("steam", "10", "Counter-Strike");
+        let own_id = upsert_source(&db, &own).unwrap();
+        let mut family = NewSource::new("steam", "10", "Counter-Strike");
+        family.steam_origin = "family".into();
+        let family_id = upsert_source(&db, &family).unwrap();
+
+        assert_eq!(own_id, family_id);
+        let source = sources_of(&db, game_id(&db, "Counter-Strike")).unwrap()[0].clone();
+        assert_eq!(source.steam_origin, "own,family");
+        assert_eq!(
+            source_kinds(&source),
+            vec!["steam".to_string(), "steam_family".to_string()]
+        );
     }
 
     #[test]

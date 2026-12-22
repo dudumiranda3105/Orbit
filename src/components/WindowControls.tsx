@@ -34,9 +34,9 @@ export function WindowControls({ floating = false }: { floating?: boolean }) {
     setMaximized(await win.isMaximized());
   }
 
-  async function close() {
+  function close() {
     if (!isTauri()) return;
-    await getCurrentWindow().close();
+    window.dispatchEvent(new CustomEvent("orbit-request-close"));
   }
 
   return (

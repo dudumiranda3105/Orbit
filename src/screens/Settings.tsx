@@ -4,25 +4,34 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { DiscordLogo } from "@phosphor-icons/react";
 import {
   ArrowsClockwise,
+  Bell,
   Check,
   CheckCircle,
   Cloud,
+  Code,
   Folder as FolderIcon,
   FolderPlus,
+  Folders,
   ImageSquare,
+  Info,
   Joystick,
   LockSimple,
+  Palette,
+  PlugsConnected,
   SignOut,
   Trash,
   Trophy,
   WarningCircle,
-} from "@phosphor-icons/react";
+} from "../components/OrbitActionIcons";
 import {
   getStoredSession,
   signOut as signOutCloud,
 } from "../lib/supabase";
+import { SteamFamilyConnect } from "../components/SteamFamilyConnect";
 import {
   accountStatus,
   addFolder,
@@ -57,13 +66,20 @@ const ACCENTS = [
   { name: "Branco", color: "#f2f2f2" },
 ] as const;
 
-const SECTIONS = [
-  { id: "aparencia", label: "Aparência" },
-  { id: "contas", label: "Contas e lojas" },
-  { id: "pastas", label: "Pastas" },
-  { id: "notificacoes", label: "Notificações" },
-  { id: "sobre", label: "Sobre" },
+const BASE_SECTIONS = [
+  { id: "aparencia", label: "Aparência", Icon: Palette },
+  { id: "contas", label: "Contas e lojas", Icon: PlugsConnected },
+  { id: "pastas", label: "Pastas", Icon: Folders },
+  { id: "notificacoes", label: "Notificações", Icon: Bell },
+  { id: "discord", label: "Discord", Icon: DiscordLogo },
+  { id: "sobre", label: "Sobre", Icon: Info },
 ] as const;
+
+const DEV_SECTION = {
+  id: "dev",
+  label: "Desenvolvimento",
+  Icon: Code,
+} as const;
 
 const PHASE_LABELS: Record<SyncProgress["phase"], string> = {
   steam: "Sincronizando biblioteca Steam…",
@@ -110,10 +126,15 @@ export function Settings() {
   const [editingSteamKey, setEditingSteamKey] = useState(false);
   const [steamKeySaved, setSteamKeySaved] = useState(false);
   const [steamKeyRemoved, setSteamKeyRemoved] = useState(false);
+  const [familyTokenSaved, setFamilyTokenSaved] = useState(false);
+  const [familyTokenRemoved, setFamilyTokenRemoved] = useState(false);
   const [gridKey, setGridKey] = useState("");
   const [editingGridKey, setEditingGridKey] = useState(false);
   const [gridKeySaved, setGridKeySaved] = useState(false);
+  const [discordAppDraft, setDiscordAppDraft] = useState<string | null>(null);
+  const [discordAppSaved, setDiscordAppSaved] = useState(false);
   const [syncState, setSyncState] = useState<SyncProgress | null>(null);
+  const [syncMessage, setSyncMessage] = useState("");
   const [error, setError] = useState("");
 
   const { data: settings } = useQuery({
@@ -142,7 +163,9 @@ export function Settings() {
     const promise = listen<SyncProgress>("sync-progress", (e) => {
       if (!active) return;
       setSyncState(e.payload.phase === "idle" ? null : e.payload);
+      if (e.payload.phase === "steam") setSyncMessage("");
       if (e.payload.phase === "idle") {
+        if (e.payload.error) setError(e.payload.error);
         void client.invalidateQueries({ queryKey: ["accounts"] });
         void client.invalidateQueries({ queryKey: ["folders"] });
       }
@@ -248,9 +271,30 @@ export function Settings() {
 
   const syncMut = useMutation({
     mutationFn: syncNow,
-    onSuccess: () => {
+    onMutate: () => {
+      setSyncMessage("");
+      setError("");
+    },
+    onSuccess: (result) => {
       setError("");
       void client.invalidateQueries();
+      switch (result?.status) {
+        case "updated":
+          setSyncMessage("Sincronização da Steam concluída.");
+          break;
+        case "no_account":
+          setSyncMessage("Dados locais atualizados. Conecte uma conta para sincronizar com a Steam.");
+          break;
+        case "queued":
+        case "cooling_down": {
+          const when = new Date(result.retry_at * 1000).toLocaleString("pt-BR", {
+            dateStyle: "short",
+            timeStyle: "short",
+          });
+          setSyncMessage(`Varredura completa na fila. O Orbit pode iniciá-la a partir de ${when}.`);
+          break;
+        }
+      }
     },
     onError: (e) => setError(String(e)),
   });
@@ -284,7 +328,19 @@ export function Settings() {
     autostart: true,
     steamId: null,
     steamLocked: false,
+    discordRpc: true,
+    discordRpcMode: "auto",
+    discordAppId: "1584014895001632900",
   };
+  const discordEnabled = s.discordRpc ?? true;
+  const discordMode = s.discordRpcMode ?? "auto";
+  const discordAppValue = discordAppDraft ?? s.discordAppId ?? "";
+  const discordModeHelp =
+    discordMode === "auto"
+      ? "Mostra no Orbit apenas quando o jogo não estiver na lista de jogos detectados pelo Discord."
+      : discordMode === "non_steam"
+        ? "Ignora jogos da Steam e usa o Orbit só em emuladores e jogos sem loja."
+        : "Sempre envia pelo Orbit com tempo de sessão e progresso de conquistas.";
 
   const byKind = (kind: AccountStatus["kind"]) =>
     accounts.find((a) => a.kind === kind);
@@ -299,6 +355,9 @@ export function Settings() {
         ? steamAcc.hasKey
         : steamAcc.state !== "missing_key")));
   const showSteamKeyInput = !hasSteamKey || editingSteamKey;
+  const hasFamilyToken =
+    !familyTokenRemoved &&
+    (familyTokenSaved || Boolean(steamAcc?.hasFamilyToken));
   const detectedUsers: LocalSteamUser[] = steamDetected?.users ?? [];
   const lockedUser = detectedUsers.find((u) => u.steamId === s.steamId);
   const currentSteamDraft = steamIdDraft ?? s.steamId ?? "";
@@ -310,6 +369,8 @@ export function Settings() {
   const achFolders = folders.filter((f) => f.kind === "achievements");
 
   const steamBadge = formatStoreStatus(steamAcc);
+  const isDev = Boolean(import.meta.env.DEV);
+  const sections = isDev ? [...BASE_SECTIONS, DEV_SECTION] : BASE_SECTIONS;
 
   const syncPct =
     syncState && syncState.total > 0
@@ -319,7 +380,10 @@ export function Settings() {
   return (
     <main className="wrap" id="config">
       <div className="title cfg-top">
-        <h1>Configurações</h1>
+        <div className="cfg-heading">
+          <h1>Configurações</h1>
+          <p>Personalize o visual, suas contas conectadas e pastas locais.</p>
+        </div>
         <button
           type="button"
           className="btn soft sm sp"
@@ -354,30 +418,39 @@ export function Settings() {
         </div>
       )}
 
+      {syncMessage && <p role="status">{syncMessage}</p>}
       {error && <p role="alert">{error}</p>}
 
       <div className="cfg" style={{ marginTop: 22 }}>
         <nav className="cnav" aria-label="Seções de configurações">
-          {SECTIONS.map((sec) => (
+          {sections.map(({ id, label, Icon }) => (
             <button
-              key={sec.id}
+              key={id}
               type="button"
-              className={activeNav === sec.id ? "on" : ""}
+              className={
+                (activeNav === id ? "on" : "") + (id === "dev" ? " dev" : "")
+              }
               onClick={() => {
-                setActiveNav(sec.id);
+                setActiveNav(id);
                 document
-                  .getElementById("cfg-" + sec.id)
+                  .getElementById("cfg-" + id)
                   ?.scrollIntoView({ behavior: "smooth", block: "start" });
               }}
             >
-              {sec.label}
+              <Icon size={20} weight={activeNav === id ? "fill" : "regular"} />
+              <span>{label}</span>
             </button>
           ))}
         </nav>
 
-        <div>
+        <div className="cfg-content">
           <section id="cfg-aparencia" className="sec card">
-            <h2>Aparência</h2>
+            <div className="sec-head">
+              <h2>Aparência</h2>
+              <p className="sec-desc">
+                Tema, cor de destaque e comportamento ao abrir o Orbit.
+              </p>
+            </div>
 
             <div className="opt">
               <div className="tx">
@@ -468,72 +541,71 @@ export function Settings() {
             </div>
           </section>
 
-          <section id="cfg-contas" className="sec card">
-            <h2>Contas e lojas</h2>
+          <section id="cfg-contas" className="sec cfg-group">
+            <div className="sec-head">
+              <h2>Contas e lojas</h2>
+              <p className="sec-desc">
+                Conecte sua conta Orbit e as integrações de jogos e capas.
+              </p>
+            </div>
 
-            <div className="opt">
-              <div className="lead">
-                <Cloud size={24} />
-              </div>
-              <div className="tx">
-                <b>Conta Orbit (Supabase)</b>
-                <span>
-                  {cloudSession
-                    ? `Conectado como ${cloudSession.user.username} (${cloudSession.user.email})`
-                    : "Entre ou crie uma conta na nuvem pelo Supabase."}
-                </span>
-              </div>
-              <div className="opt-actions">
-                {import.meta.env.DEV && (
-                  <button
-                    type="button"
-                    className="btn soft sm"
-                    onClick={() => navigate("/entrar?etapa=conectar")}
-                  >
-                    Testar configuração inicial
-                  </button>
-                )}
-                {cloudSession ? (
-                  <button
-                    type="button"
-                    className="btn soft sm"
-                    onClick={() => {
-                      void signOutCloud().then(() => navigate("/entrar"));
-                    }}
-                  >
-                    <SignOut size={16} />
-                    Sair da conta
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className="btn acc sm"
-                    onClick={() => navigate("/entrar")}
-                  >
-                    Entrar ou criar conta
-                  </button>
-                )}
+            <div className="card cfg-subcard">
+              <div className="opt">
+                <div className="lead">
+                  <Cloud size={22} />
+                </div>
+                <div className="tx">
+                  <b>Conta Orbit (Supabase)</b>
+                  <span>
+                    {cloudSession
+                      ? `Conectado como ${cloudSession.user.username} (${cloudSession.user.email})`
+                      : "Entre ou crie uma conta na nuvem pelo Supabase."}
+                  </span>
+                </div>
+                <div className="opt-actions">
+                  {cloudSession ? (
+                    <button
+                      type="button"
+                      className="btn soft sm"
+                      onClick={() => {
+                        void signOutCloud().then(() => navigate("/entrar"));
+                      }}
+                    >
+                      <SignOut size={16} />
+                      Sair da conta
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn acc sm"
+                      onClick={() => navigate("/entrar")}
+                    >
+                      Entrar ou criar conta
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
 
-            <div className="opt">
-              <div className="lead">
-                <SourceIcon kind="steam" size={24} />
+            <div className="card cfg-subcard">
+              <div className="opt">
+                <div className="lead">
+                  <SourceIcon kind="steam" size={22} />
+                </div>
+                <div className="tx">
+                  <b>Steam</b>
+                  <span>
+                    Jogos instalados, tempo de jogo e conquistas sincronizados
+                    automaticamente; adicione uma chave da Web API apenas se
+                    quiser incluir jogos não instalados.
+                  </span>
+                </div>
+                <div className={"st " + steamBadge.cls}>
+                  {steamBadge.cls === "ok" && <CheckCircle weight="fill" />}
+                  {steamBadge.cls === "err" && <WarningCircle weight="fill" />}
+                  {steamBadge.text}
+                </div>
               </div>
-              <div className="tx">
-                <b>Steam</b>
-                <span>
-                  Jogos instalados, tempo de jogo e conquistas sincronizados
-                  automaticamente; adicione uma chave da Web API apenas se
-                  quiser incluir jogos não instalados.
-                </span>
-              </div>
-              <div className={"st " + steamBadge.cls}>
-                {steamBadge.cls === "ok" && <CheckCircle weight="fill" />}
-                {steamBadge.cls === "err" && <WarningCircle weight="fill" />}
-                {steamBadge.text}
-              </div>
-            </div>
 
             {s.steamLocked && s.steamId ? (
               <div className="steam-locked-box cfg-steam-box">
@@ -646,7 +718,7 @@ export function Settings() {
               {showSteamKeyInput ? (
                 <div className="field">
                   <label htmlFor="steam-key">
-                    Chave da Steam Web API (opcional)
+                    Chave da Steam Web API (necessária para jogos não instalados)
                   </label>
                   <input
                     id="steam-key"
@@ -680,6 +752,20 @@ export function Settings() {
                   </div>
                 </div>
               )}
+              <SteamFamilyConnect
+                connected={hasFamilyToken}
+                onConnected={() => {
+                  setFamilyTokenSaved(true);
+                  setFamilyTokenRemoved(false);
+                  void client.invalidateQueries({ queryKey: ["accounts"] });
+                  syncMut.mutate();
+                }}
+                onDisconnected={() => {
+                  setFamilyTokenSaved(false);
+                  setFamilyTokenRemoved(true);
+                  void client.invalidateQueries({ queryKey: ["accounts"] });
+                }}
+              />
               <button
                 type="submit"
                 className="btn acc sm"
@@ -692,22 +778,22 @@ export function Settings() {
                     : "Vincular e salvar Steam"}
               </button>
             </form>
-
-            <div className="opt">
-              <div className="lead">
-                <ImageSquare size={24} />
-              </div>
-              <div className="tx">
-                <b>SteamGridDB</b>
-                <span>Busca automática de capas para jogos sem loja.</span>
-              </div>
-              <div
-                className={"st " + (hasGridKey ? "ok" : "no")}
-              >
-                {hasGridKey && <CheckCircle weight="fill" />}
-                {hasGridKey ? "Chave configurada" : "Não configurado"}
-              </div>
             </div>
+
+            <div className="card cfg-subcard">
+              <div className="opt">
+                <div className="lead">
+                  <ImageSquare size={22} />
+                </div>
+                <div className="tx">
+                  <b>SteamGridDB</b>
+                  <span>Busca automática de capas para jogos sem loja.</span>
+                </div>
+                <div className={"st " + (hasGridKey ? "ok" : "no")}>
+                  {hasGridKey && <CheckCircle weight="fill" />}
+                  {hasGridKey ? "Chave configurada" : "Não configurado"}
+                </div>
+              </div>
 
             <form
               className="ra"
@@ -750,23 +836,33 @@ export function Settings() {
                 </div>
               )}
             </form>
+            </div>
 
-            <div className="opt">
-              <div className="lead">
-                <Joystick size={24} />
+            <div className="card cfg-subcard">
+              <div className="opt">
+                <div className="lead">
+                  <Joystick size={22} />
+                </div>
+                <div className="tx">
+                  <b>RetroAchievements</b>
+                  <span>
+                    Conquistas de jogos retrô jogados em emuladores.
+                  </span>
+                </div>
+                <div className="st no">Em breve</div>
               </div>
-              <div className="tx">
-                <b>RetroAchievements</b>
-                <span>
-                  Conquistas de jogos retrô jogados em emuladores.
-                </span>
-              </div>
-              <div className="st no">Em breve</div>
             </div>
           </section>
 
-          <section id="cfg-pastas" className="sec card">
-            <h2>Pastas de jogos</h2>
+          <section id="cfg-pastas" className="sec cfg-group">
+            <div className="sec-head">
+              <h2>Pastas</h2>
+              <p className="sec-desc">
+                Gerencie onde o Orbit procura jogos e arquivos de conquistas.
+              </p>
+            </div>
+            <div className="card cfg-subcard">
+            <h3>Pastas de jogos</h3>
             <p className="sec-desc">
               Jogos fora das lojas. O Orbit procura os jogos nessas pastas e
               adiciona na Biblioteca.
@@ -811,10 +907,10 @@ export function Settings() {
               <FolderPlus />
               Adicionar pasta
             </button>
-          </section>
+            </div>
 
-          <section className="sec card">
-            <h2>Pastas de conquistas</h2>
+            <div className="card cfg-subcard">
+            <h3>Pastas de conquistas</h3>
             <p className="sec-desc">
               Onde ficam os arquivos de conquista dos emuladores. O Orbit
               observa essas pastas e avisa na hora em que uma conquista é
@@ -862,10 +958,16 @@ export function Settings() {
               <FolderPlus />
               Adicionar pasta
             </button>
+            </div>
           </section>
 
           <section id="cfg-notificacoes" className="sec card">
-            <h2>Notificações</h2>
+            <div className="sec-head">
+              <h2>Notificações</h2>
+              <p className="sec-desc">
+                Escolha como e onde os avisos de conquistas aparecem.
+              </p>
+            </div>
 
             <div className="opt">
               <div className="tx">
@@ -932,24 +1034,123 @@ export function Settings() {
               />
             </div>
 
+          </section>
+
+          <section id="cfg-discord" className="sec card">
+            <div className="sec-head">
+              <h2>
+                <DiscordLogo size={20} weight="fill" />
+                Discord
+              </h2>
+              <p className="sec-desc">
+                Mostre o que você está jogando no seu perfil do Discord com tempo
+                de sessão e progresso de conquistas.
+              </p>
+            </div>
+
             <div className="opt">
               <div className="tx">
-                <b>Ver como fica</b>
-                <span>Mostra um aviso de teste.</span>
+                <b>Ativar Rich Presence</b>
+                <span>
+                  Envia automaticamente para o Discord local enquanto você joga.
+                </span>
               </div>
-              <button
-                type="button"
-                className="btn soft sm"
-                disabled={toastMut.isPending}
-                onClick={() => toastMut.mutate()}
-              >
-                Testar aviso
-              </button>
+              <Toggle
+                label="Ativar Rich Presence"
+                hideLabel
+                checked={discordEnabled}
+                onChange={(discordRpc) =>
+                  updateSettingsMut.mutate({ discordRpc })
+                }
+              />
+            </div>
+
+            <div className="opt">
+              <div className="tx">
+                <b>Quando mostrar pelo Orbit</b>
+                <span>{discordModeHelp}</span>
+              </div>
+              <Segmented
+                value={discordMode}
+                options={[
+                  { value: "auto", label: "Automático" },
+                  { value: "non_steam", label: "Só fora da Steam" },
+                  { value: "all", label: "Todos os jogos" },
+                ]}
+                onChange={(discordRpcMode) =>
+                  updateSettingsMut.mutate({ discordRpcMode })
+                }
+              />
+            </div>
+
+            <div className="opt">
+              <div className="tx">
+                <div className="field" style={{ marginTop: 0 }}>
+                  <label htmlFor="discord-app-id">
+                    Application ID do Discord
+                  </label>
+                  <div className="opt-actions">
+                    <input
+                      id="discord-app-id"
+                      type="text"
+                      inputMode="numeric"
+                      placeholder="Ex.: 1584014895001632900"
+                      value={discordAppValue}
+                      onChange={(e) => {
+                        setDiscordAppSaved(false);
+                        setDiscordAppDraft(e.target.value);
+                      }}
+                      style={{ maxWidth: 280 }}
+                    />
+                    <button
+                      type="button"
+                      className="btn soft sm"
+                      disabled={updateSettingsMut.isPending}
+                      onClick={() => {
+                        const trimmed = discordAppValue.trim();
+                        updateSettingsMut.mutate(
+                          { discordAppId: trimmed || null },
+                          {
+                            onSuccess: () => {
+                              setDiscordAppDraft(null);
+                              setDiscordAppSaved(Boolean(trimmed));
+                            },
+                          },
+                        );
+                      }}
+                    >
+                      {discordAppSaved ? (
+                        <>
+                          <Check size={15} weight="bold" />
+                          Salvo
+                        </>
+                      ) : (
+                        "Salvar"
+                      )}
+                    </button>
+                  </div>
+                </div>
+                <span style={{ display: "block", marginTop: 8 }}>
+                  Crie um app grátis chamado <strong>Orbit</strong> no{" "}
+                  <button
+                    type="button"
+                    className="link-inline"
+                    onClick={() =>
+                      void openUrl("https://discord.com/developers/applications")
+                    }
+                  >
+                    Discord Developer Portal
+                  </button>{" "}
+                  e cole o Application ID aqui (somente números).
+                </span>
+              </div>
             </div>
           </section>
 
           <section id="cfg-sobre" className="sec card">
-            <h2>Sobre</h2>
+            <div className="sec-head">
+              <h2>Sobre</h2>
+            </div>
             <div className="opt">
               <div className="tx">
                 <b>Orbit</b>
@@ -963,6 +1164,65 @@ export function Settings() {
               </div>
             </div>
           </section>
+
+          {isDev && (
+            <section id="cfg-dev" className="sec card cfg-dev">
+              <div className="sec-head">
+                <h2>
+                  <Code size={18} />
+                  Desenvolvimento
+                </h2>
+                <p className="sec-desc">
+                  Ferramentas internas e diagnóstico do Orbit (visível apenas em
+                  ambiente de desenvolvimento).
+                </p>
+              </div>
+              <div className="opt">
+                <div className="tx">
+                  <b>Configuração inicial</b>
+                  <span>
+                    Reabre o assistente de primeira execução para testar o fluxo
+                    de onboarding.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="btn soft sm"
+                  onClick={() => navigate("/entrar?etapa=conectar")}
+                >
+                  Testar configuração inicial
+                </button>
+              </div>
+              <div className="opt">
+                <div className="tx">
+                  <b>Aviso de conquista</b>
+                  <span>
+                    Dispara uma notificação de teste usando a posição e o som
+                    atuais.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="btn soft sm"
+                  disabled={toastMut.isPending}
+                  onClick={() => toastMut.mutate()}
+                >
+                  Testar aviso
+                </button>
+              </div>
+              <div className="opt">
+                <div className="tx">
+                  <b>Diagnóstico</b>
+                  <span>
+                    SteamID: {s.steamId || "não definido"} · Família:{" "}
+                    {hasFamilyToken ? "conectada" : "desconectada"} · Sync:{" "}
+                    {syncState?.phase || "idle"}
+                  </span>
+                </div>
+                <span className="cfg-dev-badge">DEV</span>
+              </div>
+            </section>
+          )}
         </div>
       </div>
     </main>

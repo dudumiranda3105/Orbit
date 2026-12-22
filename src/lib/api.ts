@@ -1,5 +1,17 @@
 import { invoke } from "@tauri-apps/api/core";
-export type SourceKind = "steam" | "epic" | "gog" | "emu" | "folder" | "manual";
+export type SourceKind =
+  | "steam"
+  | "steam_family"
+  | "epic"
+  | "gog"
+  | "emu"
+  | "folder"
+  | "manual";
+export interface FamilyOwner {
+  steamId: string;
+  name: string;
+  avatar: string | null;
+}
 export interface GameCard {
   id: number;
   name: string;
@@ -12,7 +24,10 @@ export interface GameCard {
   unlocked: number;
   total: number;
   complete: boolean;
+  finished?: boolean;
+  folder?: string | null;
   lastPlayed: number | null;
+  sharedBy?: FamilyOwner[];
 }
 export interface LocalSteamUser {
   steamId: string;
@@ -59,6 +74,12 @@ export interface GameDetail extends GameCard {
   favoriteRank: number | null;
   hidden: boolean;
   firstPlayed: number | null;
+  lastSession?: {
+    startedAt: number;
+    endedAt: number;
+    minutes: number;
+    unlocks: number;
+  } | null;
   folder: string | null;
   rarest: AchievementView | null;
   achievements: AchievementView[];
@@ -104,6 +125,7 @@ export interface ProfileView {
   banner: string | null;
   bio: string;
   accounts: SourceKind[];
+  accountNames?: Partial<Record<SourceKind, string | null>>;
   counts: {
     games: number;
     finished: number;
@@ -148,6 +170,9 @@ export interface Settings {
   autostart: boolean;
   steamId: string | null;
   steamLocked?: boolean;
+  discordRpc?: boolean;
+  discordRpcMode?: "auto" | "non_steam" | "all";
+  discordAppId?: string | null;
 }
 export interface AccountStatus {
   kind: "steam" | "epic" | "gog" | "steamgriddb";
@@ -155,6 +180,7 @@ export interface AccountStatus {
   detail: string;
   count: number | null;
   hasKey?: boolean;
+  hasFamilyToken?: boolean;
 }
 export interface Folder {
   id: number;
@@ -177,6 +203,7 @@ export interface SyncProgress {
 export type Origin = NonNullable<AchievementView["origin"]>;
 export interface GameFilter {
   source?: SourceKind;
+  steamOrigin?: "own" | "family" | "history";
   installedOnly: boolean;
   includeHidden: boolean;
   sort: "recent" | "name" | "hours" | "completion";
@@ -225,6 +252,10 @@ export const updateGame = (id: number, patch: GamePatch) =>
 export const splitSource = (sourceId: number) =>
   invoke<number>("split_source", { sourceId });
 export const launchGame = (id: number) => invoke<void>("launch_game", { id });
+export const openGameFolder = (id: number) =>
+  invoke<void>("open_game_folder", { id });
+export const detectPcSpecs = () =>
+  invoke<SetupItem[]>("detect_pc_specs");
 export const installGame = (id: number) => invoke<void>("install_game", { id });
 export const recentUnlocks = (limit: number, origin?: Origin) =>
   invoke<AchievementView[]>("recent_unlocks", { limit, origin });
@@ -244,9 +275,28 @@ export const setSettings = (patch: Partial<Settings>) =>
     window.dispatchEvent(new Event("orbit-settings"));
   });
 export const setSecret = (
-  key: "steamApiKey" | "steamGridDbKey",
+  key: "steamApiKey" | "steamFamilyToken" | "steamGridDbKey",
   value: string,
 ) => invoke<void>("set_secret", { key, value });
+export interface QrSession {
+  clientId: string;
+  requestId: string;
+  challengeUrl: string;
+  intervalSecs: number;
+}
+export interface QrPollResult {
+  status: "pending" | "approved";
+  newClientId?: string | null;
+  newChallengeUrl?: string | null;
+  hadRemoteInteraction?: boolean;
+  accountName?: string;
+}
+export const steamFamilyQrBegin = () =>
+  invoke<QrSession>("steam_family_qr_begin");
+export const steamFamilyQrPoll = (clientId: string, requestId: string) =>
+  invoke<QrPollResult>("steam_family_qr_poll", { clientId, requestId });
+export const steamFamilyDisconnect = () =>
+  invoke<void>("steam_family_disconnect");
 export const accountStatus = () => invoke<AccountStatus[]>("account_status");
 export const listFolders = () => invoke<Folder[]>("list_folders");
 export const addFolder = (kind: Folder["kind"], path: string) =>
@@ -266,6 +316,10 @@ export const pickImage = (
   gameId?: number,
 ) => invoke<string | null>("pick_image", { target, gameId });
 export const testToast = () => invoke<void>("test_toast");
-export const syncNow = () => invoke<void>("sync_now");
+export type SteamSyncResult =
+  | { status: "updated" | "no_account" }
+  | { status: "queued" | "cooling_down"; retry_at: number };
+
+export const syncNow = () => invoke<SteamSyncResult>("sync_now");
 export const unlinkSteamAccount = () => invoke<void>("unlink_steam_account");
 export const detectSteam = () => invoke<SteamDetection>("detect_steam");

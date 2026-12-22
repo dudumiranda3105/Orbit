@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { Check, CheckCircle, UploadSimple, X } from "@phosphor-icons/react";
+import { Check, CheckCircle, UploadSimple, X } from "../components/OrbitActionIcons";
 import {
   inspectExe,
   searchCovers,

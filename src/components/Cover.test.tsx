@@ -71,6 +71,7 @@ describe("Cover", () => {
     const progress = container.querySelectorAll(".meta svg ellipse")[1];
     expect(progress?.getAttribute("stroke")).toBe("var(--accent-text)");
     expect(progress?.getAttribute("stroke-dasharray")).toBe("100 100");
+    expect(container.querySelector(".cover-rim")).toBeTruthy();
   });
 
   it("mostra apenas as horas quando o jogo não tem conquistas", () => {

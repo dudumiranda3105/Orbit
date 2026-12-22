@@ -4,6 +4,7 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 pub mod achievements;
+pub mod family;
 pub mod folders;
 pub mod games;
 pub mod profile;
@@ -19,6 +20,12 @@ const MIGRATIONS: &[(&str, Option<(&str, &str)>)] = &[
         "ALTER TABLE sources ADD COLUMN exe_user INTEGER NOT NULL DEFAULT 0;",
         Some(("sources", "exe_user")),
     ),
+    (
+        "ALTER TABLE sources ADD COLUMN steam_origin TEXT NOT NULL DEFAULT 'own';",
+        Some(("sources", "steam_origin")),
+    ),
+    (include_str!("achievement_case.sql"), None),
+    (include_str!("family_owners.sql"), None),
 ];
 
 pub struct Db {
@@ -81,15 +88,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn merges_case_aliases_without_losing_unlocks() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(MIGRATIONS[0].0).unwrap();
+        conn.execute_batch("PRAGMA user_version=3;
+            INSERT INTO games(id,name,norm_name) VALUES(1,'Game','game');
+            INSERT INTO achievements(id,game_id,api_name,name) VALUES(1,1,'ach','English'),(2,1,'ACH','Nome');
+            INSERT INTO unlocks VALUES(1,10,'steam',1),(2,20,'emu',0);").unwrap();
+        let db = Db::init(conn).unwrap();
+        db.conn().execute_batch(MIGRATIONS[3].0).unwrap();
+        let rows = achievements::for_game(&db, 1).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].unlocked_at, Some(10));
+        assert!(rows[0].notified);
+        achievements::record_unlock(&db, 1, "ach", 12, "steam").unwrap();
+    }
+
+    #[test]
     fn migrations_run_once() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("orbit.db");
         {
             let db = Db::open(&path).unwrap();
-            assert_eq!(db.user_version().unwrap(), 2);
+            assert_eq!(db.user_version().unwrap(), 5);
         }
         let db = Db::open(&path).unwrap();
-        assert_eq!(db.user_version().unwrap(), 2);
+        assert_eq!(db.user_version().unwrap(), 5);
     }
 
     #[test]
@@ -107,7 +131,7 @@ mod tests {
             .unwrap();
         }
         let db = Db::open(&path).unwrap();
-        assert_eq!(db.user_version().unwrap(), 2);
+        assert_eq!(db.user_version().unwrap(), 5);
         let flag: i64 = db
             .conn()
             .query_row("SELECT exe_user FROM sources", [], |r| r.get(0))
@@ -125,7 +149,7 @@ mod tests {
             conn.execute_batch("ALTER TABLE sources ADD COLUMN exe_user INTEGER NOT NULL DEFAULT 0;").unwrap();
             conn.pragma_update(None, "user_version", 1).unwrap();
         }
-        assert_eq!(Db::open(&path).unwrap().user_version().unwrap(), 2);
+        assert_eq!(Db::open(&path).unwrap().user_version().unwrap(), 5);
     }
 
     #[test]

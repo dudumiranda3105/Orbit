@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Cpu,
   CrownSimple,
   GameController,
   MagnifyingGlass,
@@ -7,8 +8,9 @@ import {
   Trash,
   UploadSimple,
   X,
-} from "@phosphor-icons/react";
+} from "../components/OrbitActionIcons";
 import {
+  detectPcSpecs,
   pickImage,
   setSetup,
   updateGame,
@@ -18,8 +20,9 @@ import {
   type SetupItem,
 } from "../lib/api";
 import { background } from "../lib/media";
-import { saveCloudProfile } from "../lib/supabase";
+import { saveCloudProfile, syncOrbitAvatarToDiscord } from "../lib/supabase";
 import { coverCandidates } from "../components/Cover";
+import { CustomSelect } from "../components/CustomSelect";
 
 export const SETUP_ICON_OPTIONS = [
   { value: "cpu", label: "Processador" },
@@ -61,6 +64,7 @@ export function EditProfileDialog({
     profile.setup.map((s) => ({ ...s })),
   );
   const [busy, setBusy] = useState(false);
+  const [detecting, setDetecting] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -115,6 +119,32 @@ export function EditProfileDialog({
     });
   }
 
+  async function autoDetectSpecs() {
+    if (detecting) return;
+    setDetecting(true);
+    setError("");
+    try {
+      const detected = await detectPcSpecs();
+      if (!detected.length) {
+        setError("Não foi possível detectar os componentes do PC.");
+        return;
+      }
+      setItems((prev) => {
+        const next = [...prev];
+        for (const d of detected) {
+          const idx = next.findIndex((it) => it.icon === d.icon);
+          if (idx >= 0) next[idx] = d;
+          else next.push(d);
+        }
+        return next;
+      });
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setDetecting(false);
+    }
+  }
+
   async function submit() {
     if (busy) return;
     setBusy(true);
@@ -132,12 +162,19 @@ export function EditProfileDialog({
         username: finalName,
         bio: finalBio,
       });
+      if (avatar !== profile.avatar) {
+        void syncOrbitAvatarToDiscord(true);
+      }
 
       const cleanedSetup = items
         .map((it) => ({
           icon: it.icon || "cpu",
           name: it.name.trim(),
-          kind: it.kind.trim(),
+          kind:
+            it.kind.trim() ||
+            SETUP_ICON_OPTIONS.find((o) => o.value === (it.icon || "cpu"))
+              ?.label ||
+            "",
         }))
         .filter((it) => it.name);
       await setSetup(cleanedSetup);
@@ -202,78 +239,92 @@ export function EditProfileDialog({
         }
       }}
     >
-      <button
-        type="button"
-        className="dismiss"
-        aria-label="Fechar"
-        onClick={onClose}
-        disabled={busy}
-      >
-        <X size={22} />
-      </button>
-      <h2 id="edit-profile-title">Editar perfil</h2>
-      <p>Personalize sua identidade, banner, jogos favoritos e setup do PC.</p>
+      <div className="ep-header">
+        <div>
+          <h2 id="edit-profile-title">Editar perfil</h2>
+          <p>Personalize sua identidade, banner, jogos favoritos e setup do PC.</p>
+        </div>
+        <button
+          type="button"
+          className="dismiss ep-close"
+          aria-label="Fechar"
+          onClick={onClose}
+          disabled={busy}
+        >
+          <X size={20} />
+        </button>
+      </div>
 
       <form
+        className="ep-form"
         onSubmit={(e) => {
           e.preventDefault();
           void submit();
         }}
       >
-        <fieldset disabled={busy} className="edit-fields">
-          {/* Preview integrado de Banner + Avatar */}
-          <div className="edit-hero-preview">
-            <div className="edit-banner-card" style={background(banner)}>
-              <button
-                type="button"
-                className="btn glass sm edit-banner-btn"
-                onClick={() => chooseImage("banner")}
-              >
-                <UploadSimple size={16} />
-                Escolher banner
-              </button>
-            </div>
-            <div className="edit-avatar-bar">
-              <div className="av edit-av-lg" style={background(avatar)}>
-                {!avatar && (name[0] || "J")}
+        <div className="ep-scroll">
+        <fieldset disabled={busy} className="edit-fields ep-body">
+          {/* Identidade: Preview integrado de Banner + Avatar */}
+          <section className="ep-card">
+            <div className="ep-hero-preview">
+              <div className="edit-banner-card ep-banner" style={background(banner)}>
+                <div className="ep-banner-scrim" />
+                <button
+                  type="button"
+                  className="btn glass sm edit-banner-btn"
+                  onClick={() => chooseImage("banner")}
+                >
+                  <UploadSimple size={16} />
+                  Escolher banner
+                </button>
               </div>
-              <button
-                type="button"
-                className="btn soft sm"
-                onClick={() => chooseImage("avatar")}
-              >
-                <UploadSimple size={16} />
-                Escolher foto
-              </button>
+              <div className="ep-avatar-row">
+                <div className="av ep-av-lg" style={background(avatar)}>
+                  {!avatar && (name[0] || "J")}
+                </div>
+                <div className="ep-avatar-meta">
+                  <strong>{name.trim() || "Seu perfil"}</strong>
+                  <button
+                    type="button"
+                    className="btn soft sm"
+                    onClick={() => chooseImage("avatar")}
+                  >
+                    <UploadSimple size={15} />
+                    Escolher foto
+                  </button>
+                </div>
+              </div>
             </div>
-          </div>
 
-          <div className="field">
-            <label htmlFor="pf-name">Nome</label>
-            <input
-              id="pf-name"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              required
-            />
-          </div>
+            <div className="ep-identity-fields">
+              <div className="field">
+                <label htmlFor="pf-name">Nome</label>
+                <input
+                  id="pf-name"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  required
+                />
+              </div>
 
-          <div className="field">
-            <label htmlFor="pf-bio">Bio</label>
-            <textarea
-              id="pf-bio"
-              rows={3}
-              value={bio}
-              placeholder="Fale um pouco sobre o que você joga"
-              onChange={(e) => setBio(e.target.value)}
-            />
-          </div>
+              <div className="field">
+                <label htmlFor="pf-bio">Bio</label>
+                <textarea
+                  id="pf-bio"
+                  rows={3}
+                  value={bio}
+                  placeholder="Fale um pouco sobre o que você joga"
+                  onChange={(e) => setBio(e.target.value)}
+                />
+              </div>
+            </div>
+          </section>
 
           {games.length > 0 && (
-            <div className="edit-section">
-              <div className="hd" style={{ marginBottom: 10 }}>
+            <section className="ep-card edit-section">
+              <div className="ep-card-head">
                 <h4>Jogos favoritos</h4>
-                <span className="lbl" style={{ margin: 0 }}>
+                <span className="lbl">
                   Clique em uma posição para escolher a capa
                 </span>
               </div>
@@ -385,59 +436,59 @@ export function EditProfileDialog({
                   </div>
                 </div>
               )}
-            </div>
+            </section>
           )}
 
-          <div className="edit-section">
-            <div className="hd" style={{ marginBottom: 10 }}>
+          <section className="ep-card edit-section">
+            <div className="ep-card-head">
               <h4>Setup</h4>
-              <button
-                type="button"
-                className="btn soft sm"
-                onClick={() =>
-                  setItems((prev) => [
-                    ...prev,
-                    { icon: "cpu", name: "", kind: "" },
-                  ])
-                }
-              >
-                <Plus size={16} />
-                Adicionar item
-              </button>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="btn soft sm"
+                  disabled={detecting}
+                  onClick={() => void autoDetectSpecs()}
+                >
+                  <Cpu size={16} />
+                  {detecting ? "Detectando…" : "Detectar do PC"}
+                </button>
+                <button
+                  type="button"
+                  className="btn soft sm"
+                  onClick={() =>
+                    setItems((prev) => [
+                      ...prev,
+                      { icon: "cpu", name: "", kind: "" },
+                    ])
+                  }
+                >
+                  <Plus size={16} />
+                  Adicionar item
+                </button>
+              </div>
             </div>
             <div className="edit-setup-list">
               {items.map((it, idx) => (
                 <div key={idx} className="edit-setup-row">
-                  <select
-                    aria-label={`Ícone do item ${idx + 1}`}
+                  <CustomSelect
+                    ariaLabel={`Ícone do item ${idx + 1}`}
                     value={it.icon}
-                    onChange={(e) => {
+                    options={SETUP_ICON_OPTIONS}
+                    onChange={(icon) => {
+                      const label =
+                        SETUP_ICON_OPTIONS.find((o) => o.value === icon)
+                          ?.label ?? "";
                       const next = [...items];
-                      next[idx] = { ...next[idx], icon: e.target.value };
+                      next[idx] = { ...next[idx], icon, kind: label };
                       setItems(next);
                     }}
-                  >
-                    {SETUP_ICON_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
+                  />
                   <input
                     placeholder="Nome do componente"
                     value={it.name}
                     onChange={(e) => {
                       const next = [...items];
                       next[idx] = { ...next[idx], name: e.target.value };
-                      setItems(next);
-                    }}
-                  />
-                  <input
-                    placeholder="Tipo (ex.: Processador)"
-                    value={it.kind}
-                    onChange={(e) => {
-                      const next = [...items];
-                      next[idx] = { ...next[idx], kind: e.target.value };
                       setItems(next);
                     }}
                   />
@@ -454,18 +505,21 @@ export function EditProfileDialog({
                 </div>
               ))}
             </div>
-          </div>
+          </section>
+        </fieldset>
+        </div>
 
-          {error && <p role="alert">{error}</p>}
-          <div className="actions">
-            <button type="button" className="btn soft sm" onClick={onClose}>
+        <div className="ep-footer">
+          {error ? <p role="alert" className="ep-error">{error}</p> : <span />}
+          <div className="actions ep-actions">
+            <button type="button" className="btn soft sm" onClick={onClose} disabled={busy}>
               Cancelar
             </button>
-            <button type="submit" className="btn acc sm">
+            <button type="submit" className="btn acc sm" disabled={busy}>
               {busy ? "Salvando…" : "Salvar alterações"}
             </button>
           </div>
-        </fieldset>
+        </div>
       </form>
     </dialog>
   );

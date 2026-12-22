@@ -7,7 +7,7 @@ use winreg::RegKey;
 
 use crate::error::{AppError, AppResult};
 
-const STEAM_ID64_BASE: u64 = 76_561_197_960_265_728;
+pub(super) const STEAM_ID64_BASE: u64 = 76_561_197_960_265_728;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstalledSteamGame {
@@ -286,9 +286,159 @@ pub fn account_playtime(steam_dir: &Path, steam_id: &str) -> HashMap<u32, LocalS
                     },
                 );
             }
+
         }
     }
     map
+}
+
+pub fn family_apps(dir: &Path, user: &str) -> Vec<u32> {
+    let collection = family_collection(dir, user);
+    let mut ids = collection.added;
+    ids.extend(family_app_owners(dir, user).into_keys());
+    ids.retain(|app| !collection.removed.contains(app));
+    ids.into_iter().collect()
+}
+
+/// Mapa de appid -> SteamID64s dos membros da família identificados nos logs locais.
+pub fn family_app_owners(
+    dir: &Path,
+    user: &str,
+) -> std::collections::BTreeMap<u32, std::collections::BTreeSet<String>> {
+    let collection = family_collection(dir, user);
+    let mut map: std::collections::BTreeMap<u32, std::collections::BTreeSet<String>> =
+        std::collections::BTreeMap::new();
+    if let Some(group) = family_group_id(dir, user) {
+        if let Some(account) = user
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .and_then(|id| id.checked_sub(STEAM_ID64_BASE))
+            .and_then(|id| u32::try_from(id).ok())
+        {
+            for name in ["librarysharing_log.previous.txt", "librarysharing_log.txt"] {
+                if let Ok(bytes) = std::fs::read(dir.join("logs").join(name)) {
+                    for (app, owners) in
+                        shared_app_owners(&String::from_utf8_lossy(&bytes), account, &group)
+                    {
+                        if !collection.removed.contains(&app) {
+                            map.entry(app)
+                                .or_default()
+                                .extend(owners.into_iter().map(|id32| {
+                                    (STEAM_ID64_BASE + u64::from(id32)).to_string()
+                                }));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    map
+}
+
+// Os logs são comuns a todas as contas. Só considerar eventos da sessão e família corretas.
+#[cfg(test)]
+fn shared_apps(log: &str, account: u32, group: &str) -> std::collections::BTreeSet<u32> {
+    shared_app_owners(log, account, group).into_keys().collect()
+}
+
+fn shared_app_owners(
+    log: &str,
+    account: u32,
+    group: &str,
+) -> std::collections::BTreeMap<u32, std::collections::BTreeSet<u32>> {
+    let mut active = false;
+    let mut map: std::collections::BTreeMap<u32, std::collections::BTreeSet<u32>> =
+        std::collections::BTreeMap::new();
+    for line in log.lines() {
+        let Some((_, msg)) = line.split_once("] ") else { continue };
+        if msg.starts_with("Client version:") {
+            active = false;
+        } else if let Some(info) = msg.strip_prefix("Loaded cached family info for account ") {
+            active = info.split_whitespace().next().and_then(|v| v.parse().ok()) == Some(account)
+                && info.split_once("groupID=").and_then(|(_, s)| s.split(',').next()) == Some(group);
+        } else if active {
+            let Some(event) = msg.strip_prefix("Launching shared app ")
+                .or_else(|| msg.strip_prefix("Shared lock for app ")) else { continue };
+            let Some((app, details)) = event.split_once(' ') else { continue };
+            let Some((_, rest)) = details.split_once("preferred owner ")
+                .or_else(|| details.split_once("available owner ")) else { continue };
+            let owner = rest.split(|c: char| !c.is_ascii_digit()).next().and_then(|s| s.parse::<u32>().ok());
+            if let Some(owner_id) = owner.filter(|id| *id != 0 && *id != account) {
+                if let Ok(id @ 1..=0x7fffffff) = app.parse::<u32>() {
+                    map.entry(id).or_default().insert(owner_id);
+                }
+            }
+        }
+    }
+    map
+}
+
+#[derive(Default)]
+pub struct FamilyCollection {
+    pub added: std::collections::BTreeSet<u32>,
+    pub removed: std::collections::BTreeSet<u32>,
+    pub dynamic: bool,
+}
+
+pub fn family_collection(dir: &Path, user: &str) -> FamilyCollection {
+    let Some(account) = user.trim().parse::<u64>().ok()
+        .and_then(|id| id.checked_sub(STEAM_ID64_BASE))
+        .and_then(|id| u32::try_from(id).ok()) else { return Default::default() };
+    let file = dir.join("userdata").join(account.to_string())
+        .join("config/cloudstorage/cloud-storage-namespace-1.json");
+    let Ok(bytes) = std::fs::read(file) else { return Default::default() };
+    let Ok(entries) = serde_json::from_slice::<Vec<serde_json::Value>>(&bytes) else { return Default::default() };
+    let mut result = FamilyCollection::default();
+    for pair in entries {
+        if !pair[0].as_str().is_some_and(|k| k.starts_with("user-collections"))
+            || pair[1]["is_deleted"] == true { continue; }
+        let Some(raw) = pair[1]["value"].as_str() else { continue };
+        let Ok(collection) = serde_json::from_str::<serde_json::Value>(raw) else { continue };
+        let name = collection["name"].as_str().unwrap_or_default().trim().to_lowercase();
+        if !matches!(name.as_str(), "orbit família" | "orbit familia" | "orbit importação" | "orbit importacao") { continue; }
+        // A regra de compartilhamento observada na Steam v2 não contém os IDs calculados.
+        let spec = &collection["filterSpec"];
+        if !spec.is_null() {
+            let Some(groups) = spec["filterGroups"].as_array() else { continue };
+            if spec["nFormatVersion"] != 2 || spec["strSearchText"] != ""
+                || groups.get(2).is_none_or(|g| g["rgOptions"] != serde_json::json!([23]))
+                || groups.iter().enumerate().any(|(i,g)| i != 2 && g["rgOptions"].as_array().is_some_and(|a| !a.is_empty())) {
+                continue;
+            }
+            result.dynamic = true;
+        }
+        for (field, ids) in [("added", &mut result.added), ("removed", &mut result.removed)] {
+            for id in collection[field].as_array().into_iter().flatten() {
+                if let Some(app) = id.as_u64().filter(|v| (1..0x80000000).contains(v)) {
+                    ids.insert(app as u32);
+                }
+            }
+        }
+    }
+    result
+}
+
+/// Lê o grupo Steam Families salvo pelo cliente para a conta selecionada.
+pub fn family_group_id(steam_dir: &Path, steam_id: &str) -> Option<String> {
+    let account32 = steam_id
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .and_then(|id64| id64.checked_sub(STEAM_ID64_BASE))?;
+    let path = steam_dir
+        .join("userdata")
+        .join(account32.to_string())
+        .join("config")
+        .join("localconfig.vdf");
+    let text = std::fs::read_to_string(path).ok()?;
+    let vdf = keyvalues_parser::parse(&text).ok()?;
+    let root = vdf.value.get_obj()?;
+    let family = obj_child(root, "FamilyGroup").or_else(|| {
+        obj_child(root, "UserLocalConfigStore")
+            .and_then(|store| obj_child(store, "FamilyGroup"))
+    })?;
+    obj_str(family, "groupid").filter(|id| !id.is_empty() && id != "0")
 }
 
 /// Busca artes em cache local da Steam em `<steam_dir>/appcache/librarycache/<appid>/`
@@ -336,10 +486,15 @@ pub fn cached_art(steam_dir: &Path, appid: u32) -> CachedSteamArt {
     };
 
     let cover = find_in_app(&[
+        "library_capsule_brazilian.jpg",
+        "library_600x900_brazilian.jpg",
         "library_capsule.jpg",
         "library_600x900.jpg",
         "library_capsule_2x.jpg",
+        "library_header_brazilian.jpg",
         "library_header.jpg",
+        "header_brazilian.jpg",
+        "header.jpg",
     ])
     .or_else(|| {
         find_in_root(&[
@@ -361,6 +516,44 @@ pub fn cached_art(steam_dir: &Path, appid: u32) -> CachedSteamArt {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn dynamic_family_filter_and_bulk_import_keep_explicit_exclusions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("userdata/7/config/cloudstorage");
+        fs::create_dir_all(&folder).unwrap();
+        let dynamic = serde_json::json!({
+            "name":"Orbit Família", "added":[], "removed":[4],
+            "filterSpec":{"nFormatVersion":2,"strSearchText":"","filterGroups":[
+                {"rgOptions":[]},{"rgOptions":[]},{"rgOptions":[23]}]}
+        });
+        let bulk = serde_json::json!({"name":"Orbit Importação","added":[2,3,4,3]});
+        let entries = serde_json::json!([
+            ["user-collections.a",{"value":dynamic.to_string()}],
+            ["user-collections.b",{"value":bulk.to_string()}]
+        ]);
+        fs::write(folder.join("cloud-storage-namespace-1.json"), entries.to_string()).unwrap();
+        let user = (STEAM_ID64_BASE + 7).to_string();
+        assert!(family_collection(tmp.path(), &user).dynamic);
+        assert_eq!(family_apps(tmp.path(), &user), vec![2,3]);
+    }
+
+    #[test]
+    fn shared_log_is_scoped_to_current_account_and_family() {
+        let log = "[t] Launching shared app 1 : using preferred owner 42
+[t] Loaded cached family info for account 7 ( groupID=123, role=1)
+[t] Shared lock for app 2 changed : available owner 0, preferred owner 42, current player 8
+[t] Shared lock for app 2 removed : preferred owner 42
+[t] Launching shared app 3 : using preferred owner 42
+[t] Shared lock for app 4 removed : preferred owner 7
+[t] Client version: 2
+[t] Launching shared app 5 : using preferred owner 42
+[t] Loaded cached family info for account 8 ( groupID=123, role=1)
+[t] Launching shared app 6 : using preferred owner 42
+[t] Loaded cached family info for account 7 ( groupID=456, role=1)
+[t] Launching shared app 7 : using preferred owner 42";
+        assert_eq!(shared_apps(log, 7, "123"), [2, 3].into_iter().collect());
+    }
 
     const LIBRARYFOLDERS_TEMPLATE: &str =
         include_str!("../../tests/fixtures/steam/libraryfolders.vdf");
@@ -525,6 +718,9 @@ mod tests {
         assert_eq!(art.cover.as_deref(), Some(capsule.as_path()));
         assert_eq!(art.hero.as_deref(), Some(hero.as_path()));
         assert_eq!(art.logo.as_deref(), Some(logo.as_path()));
+        let localized = hash_dir.join("library_capsule_brazilian.jpg");
+        fs::write(&localized, b"localized").unwrap();
+        assert_eq!(cached_art(&steam_dir, 4162040).cover.as_ref(), Some(&localized));
     }
 
     #[test]
@@ -633,6 +829,37 @@ mod tests {
                 playtime_minutes: 660,
                 last_played: None
             })
+        );
+    }
+
+    #[test]
+    fn family_group_id_reads_localconfig_vdf() {
+        let tmp = tempfile::tempdir().unwrap();
+        let steam_dir = tmp.path().join("Steam");
+        let cfg_dir = steam_dir
+            .join("userdata")
+            .join("1")
+            .join("config");
+        fs::create_dir_all(&cfg_dir).unwrap();
+        fs::write(
+            cfg_dir.join("localconfig.vdf"),
+            r#"
+"UserLocalConfigStore"
+{
+    "FamilyGroup"
+    {
+        "version" "1"
+        "groupid" "1854730"
+        "name" "Família"
+    }
+}
+"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            family_group_id(&steam_dir, "76561197960265729"),
+            Some("1854730".into())
         );
     }
 }

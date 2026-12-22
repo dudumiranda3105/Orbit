@@ -24,6 +24,7 @@ CREATE TABLE sources (
     installed INTEGER NOT NULL DEFAULT 1,
     launch_uri TEXT,
     no_merge INTEGER NOT NULL DEFAULT 0,
+    steam_origin TEXT NOT NULL DEFAULT 'own',
     UNIQUE (kind, store_id)
 );
 CREATE INDEX idx_sources_game ON sources(game_id);

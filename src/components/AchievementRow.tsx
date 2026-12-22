@@ -1,23 +1,30 @@
-import { Lock, Trophy } from "@phosphor-icons/react";
+import { useState } from "react";
+import { Eye, Lock, Trophy } from "./OrbitActionIcons";
 import { Link } from "react-router-dom";
 import { SourceIcon } from "./SourceIcon";
 import type { AchievementView } from "../lib/api";
 import { background } from "../lib/media";
 import { rarityLabel, relativeDay } from "../lib/format";
+
 export function AchievementRow({
   ach: a,
   showGame = true,
   showWhen = true,
   compact = false,
+  hideLockedDescription = false,
 }: {
   ach: AchievementView;
   showGame?: boolean;
   showWhen?: boolean;
   compact?: boolean;
+  hideLockedDescription?: boolean;
 }) {
+  const [revealed, setRevealed] = useState(false);
   const locked = a.unlockedAt === null,
     icon = locked ? a.iconGray || a.icon : a.icon,
     rarity = rarityLabel(a.globalPct, a.origin);
+  const maskDesc = !compact && locked && hideLockedDescription && !revealed && Boolean(a.description);
+
   return (
     <div className={"ar" + (locked ? " lock" : "")}>
       <div className="ic" style={background(icon)}>
@@ -25,7 +32,21 @@ export function AchievementRow({
       </div>
       <div>
         <b>{a.name}</b>
-        <div className="d">{compact ? a.gameName : a.description}</div>
+        {maskDesc ? (
+          <div className="d spoiler-row">
+            <span className="spoiler-text">Descrição oculta</span>
+            <button
+              type="button"
+              className="spoiler-btn"
+              onClick={() => setRevealed(true)}
+            >
+              <Eye size={13} />
+              Revelar
+            </button>
+          </div>
+        ) : (
+          <div className="d">{compact ? a.gameName : a.description}</div>
+        )}
       </div>
       <div className="r">
         {!compact && (

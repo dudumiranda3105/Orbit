@@ -88,15 +88,21 @@ export function BlackHole({ unlocked, total }: BlackHoleProps) {
       }
     }
 
+    let dpr = 1;
     if (ctx) {
-      const dpr =
-        (typeof window !== "undefined" && window.devicePixelRatio) || 1;
+      dpr = Math.min(
+        2,
+        (typeof window !== "undefined" && window.devicePixelRatio) || 1,
+      );
       cv.width = W * dpr;
       cv.height = H * dpr;
       ctx.scale(dpr, dpr);
     }
 
     let colors = readThemeColors(wrap);
+    const canCacheLayers = Boolean(ctx && typeof ctx.drawImage === "function");
+    let backLayer: HTMLCanvasElement | null = null;
+    let frontLayer: HTMLCanvasElement | null = null;
 
     const project = (r: number, a: number): [number, number] => {
       const x = r * Math.cos(a);
@@ -180,9 +186,109 @@ export function BlackHole({ unlocked, total }: BlackHoleProps) {
       }
     };
 
+    const drawBackStatic = (c: CanvasRenderingContext2D) => {
+      // Órbita das que faltam
+      c.beginPath();
+      c.ellipse(cx, cy, R * 3.05, R * 3.05 * k, rot, 0, Math.PI * 2);
+      c.strokeStyle = "rgba(255, 255, 255, 0.12)";
+      c.lineWidth = 1;
+      c.stroke();
+
+      const acCss = rgb(colors.ac);
+
+      // Metade de trás do disco
+      c.save();
+      c.shadowColor = acCss;
+      c.shadowBlur = 18;
+      drawDisk(c, Math.PI, Math.PI * 2);
+      c.restore();
+    };
+
+    const drawFrontStatic = (c: CanvasRenderingContext2D) => {
+      const acCss = rgb(colors.ac);
+
+      // Lente gravitacional: luz dobrada por cima e por baixo do buraco
+      c.save();
+      c.shadowColor = acCss;
+      c.shadowBlur = 22;
+      for (let j = 0; j < 9; j++) {
+        c.beginPath();
+        c.ellipse(
+          cx,
+          cy,
+          R * (1.22 + j * 0.05),
+          R * (1.12 + j * 0.06),
+          rot,
+          Math.PI,
+          Math.PI * 2,
+        );
+        c.strokeStyle =
+          j < 2
+            ? rgba(colors.acHi, 0.75 - j * 0.2)
+            : rgba(colors.ac, 0.55 - j * 0.05);
+        c.lineWidth = j < 2 ? 2 : 2.4;
+        c.stroke();
+
+        c.beginPath();
+        c.ellipse(
+          cx,
+          cy,
+          R * (1.14 + j * 0.03),
+          R * (1.08 + j * 0.035),
+          rot,
+          0,
+          Math.PI,
+        );
+        c.strokeStyle = rgba(colors.ac, 0.22 - j * 0.02);
+        c.lineWidth = 1.6;
+        c.stroke();
+      }
+      c.restore();
+
+      // Anel de fótons e horizonte de eventos
+      c.beginPath();
+      c.arc(cx, cy, R * 1.04, 0, Math.PI * 2);
+      c.strokeStyle = rgba(colors.acHi, 0.85);
+      c.lineWidth = 1.6;
+      c.stroke();
+
+      c.beginPath();
+      c.arc(cx, cy, R, 0, Math.PI * 2);
+      c.fillStyle = "#050506";
+      c.fill();
+
+      // Metade da frente passa por cima do buraco
+      c.save();
+      c.shadowColor = acCss;
+      c.shadowBlur = 18;
+      drawDisk(c, 0, Math.PI);
+      c.restore();
+    };
+
+    const rebuildLayers = () => {
+      if (!canCacheLayers || typeof document === "undefined") return;
+      const makeLayer = () => {
+        const layer = document.createElement("canvas");
+        layer.width = W * dpr;
+        layer.height = H * dpr;
+        const lctx = layer.getContext("2d");
+        if (lctx) lctx.scale(dpr, dpr);
+        return { layer, lctx };
+      };
+      const back = makeLayer();
+      const front = makeLayer();
+      if (back.lctx) drawBackStatic(back.lctx);
+      if (front.lctx) drawFrontStatic(front.lctx);
+      backLayer = back.layer;
+      frontLayer = front.layer;
+    };
+
+    rebuildLayers();
+
     let elapsedMs = 0;
     let lastNow: number | null = null;
     let rafId: number | null = null;
+    let inView = true;
 
     const renderScene = (advanceAngles: boolean) => {
       const pos = dots.map((d) => {
@@ -200,89 +306,21 @@ export function BlackHole({ unlocked, total }: BlackHoleProps) {
       if (!ctx) return;
 
       ctx.clearRect(0, 0, W, H);
-      const g = ctx.createRadialGradient(cx, cy, R, cx, cy, W * 0.5);
-      g.addColorStop(0, "rgba(6, 6, 8, 0.92)");
-      g.addColorStop(0.55, "rgba(6, 6, 8, 0.6)");
-      g.addColorStop(1, "rgba(6, 6, 8, 0)");
-      ctx.fillStyle = g;
-      ctx.fillRect(0, 0, W, H);
-
-      // Órbita das que faltam
-      ctx.beginPath();
-      ctx.ellipse(cx, cy, R * 3.05, R * 3.05 * k, rot, 0, Math.PI * 2);
-      ctx.strokeStyle = "rgba(255, 255, 255, 0.12)";
-      ctx.lineWidth = 1;
-      ctx.stroke();
-
-      const acCss = rgb(colors.ac);
-
-      // Metade de trás: disco e pontos atrás do buraco
-      ctx.save();
-      ctx.shadowColor = acCss;
-      ctx.shadowBlur = 18;
-      drawDisk(ctx, Math.PI, Math.PI * 2);
-      ctx.restore();
+      if (backLayer) {
+        ctx.drawImage(backLayer, 0, 0, W, H);
+      } else {
+        drawBackStatic(ctx);
+      }
 
       dots.forEach((d, i) => {
         if (Math.sin(d.a) < 0) drawDot(ctx, d, pos[i]);
       });
 
-      // Lente gravitacional: luz dobrada por cima e por baixo do buraco
-      ctx.save();
-      ctx.shadowColor = acCss;
-      ctx.shadowBlur = 22;
-      for (let j = 0; j < 9; j++) {
-        ctx.beginPath();
-        ctx.ellipse(
-          cx,
-          cy,
-          R * (1.22 + j * 0.05),
-          R * (1.12 + j * 0.06),
-          rot,
-          Math.PI,
-          Math.PI * 2,
-        );
-        ctx.strokeStyle =
-          j < 2
-            ? rgba(colors.acHi, 0.75 - j * 0.2)
-            : rgba(colors.ac, 0.55 - j * 0.05);
-        ctx.lineWidth = j < 2 ? 2 : 2.4;
-        ctx.stroke();
-
-        ctx.beginPath();
-        ctx.ellipse(
-          cx,
-          cy,
-          R * (1.14 + j * 0.03),
-          R * (1.08 + j * 0.035),
-          rot,
-          0,
-          Math.PI,
-        );
-        ctx.strokeStyle = rgba(colors.ac, 0.22 - j * 0.02);
-        ctx.lineWidth = 1.6;
-        ctx.stroke();
+      if (frontLayer) {
+        ctx.drawImage(frontLayer, 0, 0, W, H);
+      } else {
+        drawFrontStatic(ctx);
       }
-      ctx.restore();
-
-      // Anel de fótons e horizonte de eventos
-      ctx.beginPath();
-      ctx.arc(cx, cy, R * 1.04, 0, Math.PI * 2);
-      ctx.strokeStyle = rgba(colors.acHi, 0.85);
-      ctx.lineWidth = 1.6;
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.arc(cx, cy, R, 0, Math.PI * 2);
-      ctx.fillStyle = "#050506";
-      ctx.fill();
-
-      // Metade da frente passa por cima do buraco
-      ctx.save();
-      ctx.shadowColor = acCss;
-      ctx.shadowBlur = 18;
-      drawDisk(ctx, 0, Math.PI);
-      ctx.restore();
 
       dots.forEach((d, i) => {
         if (Math.sin(d.a) >= 0) drawDot(ctx, d, pos[i]);
@@ -299,7 +337,7 @@ export function BlackHole({ unlocked, total }: BlackHoleProps) {
 
     const frame = (now: number) => {
       rafId = null;
-      if (reduce || document.hidden) {
+      if (reduce || document.hidden || !inView) {
         lastNow = null;
         return;
       }
@@ -310,18 +348,13 @@ export function BlackHole({ unlocked, total }: BlackHoleProps) {
       lastNow = now;
       elapsedMs += dt;
       renderScene(true);
-      if (!reduce && !document.hidden) {
+      if (!reduce && !document.hidden && inView) {
         rafId = requestAnimationFrame(frame);
       }
     };
 
     const startOrDraw = () => {
-      if (reduce) {
-        stopLoop();
-        renderScene(false);
-        return;
-      }
-      if (document.hidden) {
+      if (reduce || document.hidden || !inView) {
         stopLoop();
         renderScene(false);
         return;
@@ -345,11 +378,25 @@ export function BlackHole({ unlocked, total }: BlackHoleProps) {
       startOrDraw();
     };
 
+    const intersection =
+      typeof IntersectionObserver !== "undefined"
+        ? new IntersectionObserver((entries) => {
+            inView = entries.some((e) => e.isIntersecting);
+            if (!inView) {
+              stopLoop();
+            } else {
+              startOrDraw();
+            }
+          })
+        : null;
+    intersection?.observe(wrap);
+
     const observer =
       typeof MutationObserver !== "undefined"
         ? new MutationObserver(() => {
             colors = readThemeColors(wrap);
-            if (reduce || document.hidden) {
+            rebuildLayers();
+            if (reduce || document.hidden || !inView) {
               renderScene(false);
             }
           })
@@ -366,6 +413,7 @@ export function BlackHole({ unlocked, total }: BlackHoleProps) {
 
     return () => {
       stopLoop();
+      intersection?.disconnect();
       observer?.disconnect();
       document.removeEventListener("visibilitychange", onVisibility);
       mql?.removeEventListener?.("change", onMotionChange);

@@ -1,6 +1,6 @@
 import { createRoot } from "react-dom/client";
 import { useState } from "react";
-import { Trophy } from "@phosphor-icons/react";
+import { Trophy } from "./components/OrbitActionIcons";
 import { convertFileSrc, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { AchievementView, Settings } from "./lib/api";

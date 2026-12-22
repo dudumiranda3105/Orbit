@@ -1,10 +1,10 @@
 use crate::{
-    db::{achievements as ach, folders, games::NewSource, Db},
+    db::{achievements as ach, folders, games::NewSource, settings, Db},
     emu,
     merge::attach,
     sources::{
         epic, folders as scan, gog,
-        steam_api::{is_fatal_sync_error, SteamApi, SteamPublic, RATE_LIMITED_MSG},
+        steam_api::{is_fatal_sync_error, is_private_error, SteamApi, SteamPublic, RATE_LIMITED_MSG},
         steam_local,
     },
     AppError, AppResult,
@@ -62,13 +62,43 @@ fn installed(d: &SyncDeps) -> AppResult<HashMap<u32, steam_local::InstalledSteam
         .map(|g| (g.appid, g))
         .collect())
 }
-fn steam_source(db: &Db, id: u32, name: &str, dir: Option<&Path>) -> AppResult<i64> {
+fn steam_source(
+    db: &Db,
+    id: u32,
+    name: &str,
+    dir: Option<&Path>,
+    origin: &str,
+) -> AppResult<i64> {
     let mut s = NewSource::new("steam", &id.to_string(), name);
+    s.steam_origin = origin.into();
     s.launch_uri = Some(format!("steam://rungameid/{id}"));
     s.installed = dir.is_some();
     s.install_dir = dir.map(path);
     s.exe_path = dir.and_then(scan::pick_main_exe).as_deref().map(path);
     Ok(attach(db, s, name, Some(id))?.0)
+}
+
+fn remove_steam_appids(db: &Db, appids: &HashSet<u32>) -> AppResult<()> {
+    if appids.is_empty() {
+        return Ok(());
+    }
+    let mut conn = db.conn();
+    let tx = conn.transaction()?;
+    let placeholders = vec!["?"; appids.len()].join(",");
+    tx.execute(
+        &format!(
+            "DELETE FROM sources WHERE kind='steam' AND store_id IN ({placeholders})"
+        ),
+        rusqlite::params_from_iter(appids.iter().map(u32::to_string)),
+    )?;
+    tx.execute(
+        "DELETE FROM games WHERE NOT EXISTS(
+           SELECT 1 FROM sources WHERE sources.game_id=games.id
+         )",
+        [],
+    )?;
+    tx.commit()?;
+    Ok(())
 }
 /// Marca como não instaladas as origens `kind` que o scan não viu (jogo apagado do disco).
 /// `in_scope` limita às origens de lojas/pastas que foram lidas com sucesso.
@@ -104,7 +134,7 @@ pub fn stores(d: &SyncDeps, progress: impl Fn(SyncProgress)) -> AppResult<()> {
     progress(report("stores", 0, 3));
     note((|| {
         for g in installed(d)?.into_values() {
-            steam_source(&d.db, g.appid, &g.name, Some(&g.install_dir))?;
+            steam_source(&d.db, g.appid, &g.name, Some(&g.install_dir), "own")?;
         }
         Ok(())
     })());
@@ -187,6 +217,119 @@ fn sync_games_folder(d: &SyncDeps, root: &Path) -> AppResult<()> {
     mark_missing(&d.db, "folder", &seen, |store| Path::new(store).parent() == Some(root))
 }
 
+pub(crate) fn import_family_collection(d: &SyncDeps, dir: &Path, user: &str) -> AppResult<()> {
+    use crate::sources::steam_cache;
+    let family: HashSet<_> = steam_local::family_apps(dir, user).into_iter().collect();
+    let local_owners = steam_local::family_app_owners(dir, user);
+    let catalog = steam_cache::catalog(dir);
+    let local = installed(d).unwrap_or_default();
+    let times = steam_local::account_playtime(dir, user);
+    let existing = {
+        let conn = d.db.conn();
+        let mut stmt = conn.prepare("SELECT s.store_id,g.id,g.name FROM sources s JOIN games g ON g.id=s.game_id WHERE s.kind='steam'")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_,String>(0)?,(r.get::<_,i64>(1)?,r.get::<_,String>(2)?))))?;
+        rows.collect::<Result<HashMap<_,_>,_>>()?
+    };
+    let mut ids = family.clone();
+    ids.extend(times.keys().copied().filter(|id| catalog.contains_key(id)));
+    for app in steam_cache::player_apps(dir,user) {
+        if !ids.contains(&app) && catalog.contains_key(&app)
+            && !existing.contains_key(&app.to_string())
+            && steam_cache::load(dir,user,app).is_some_and(|rows| rows.iter().any(|(_, at)| at.is_some())) {
+            ids.insert(app);
+        }
+    }
+    for (key, (game, old)) in &existing {
+        let Ok(app) = key.parse::<u32>() else { continue };
+        if let Some(title) = catalog.get(&app) {
+            if old != title && (old == &format!("Steam App {app}") || steam_cache::schema_alias(dir,app).as_ref() == Some(old)) {
+                d.db.conn().execute("UPDATE games SET name=?,norm_name=? WHERE id=? AND name=?",
+                    params![title,crate::db::games::norm_name(title),game,old])?;
+            }
+        }
+    }
+    for app in ids {
+        let installed = local.get(&app);
+        let title = catalog.get(&app).cloned().or_else(|| installed.map(|g| g.name.clone()))
+            .unwrap_or_else(|| format!("Steam App {app}"));
+        let game = match existing.get(&app.to_string()) {
+            Some((id,_)) if !family.contains(&app) => *id,
+            _ => steam_source(&d.db, app, &title, installed.map(|g| g.install_dir.as_path()),
+                if family.contains(&app) { "family" } else { "history" })?,
+        };
+        update_placeholder(&d.db, game, app, &title)?;
+        if let Some(owners) = local_owners.get(&app) {
+            let list: Vec<String> = owners.iter().cloned().collect();
+            crate::db::family::add_game_owners(&d.db, game, &list)?;
+        }
+        if let Some(time) = times.get(&app) {
+            keep_playtime(&d.db, game, time.playtime_minutes)?;
+            if let Some(last) = time.last_played {
+                settings::set(&d.db, &format!("steamLastPlayed:{app}"), &last)?;
+            }
+        }
+    }
+    seed_local_family_owners(&d.db, dir, &local_owners)?;
+    Ok(())
+}
+
+fn seed_local_family_owners(
+    db: &Db,
+    dir: &Path,
+    owners: &std::collections::BTreeMap<u32, std::collections::BTreeSet<String>>,
+) -> AppResult<()> {
+    let needed: HashSet<&str> = owners
+        .values()
+        .flat_map(|s| s.iter().map(String::as_str))
+        .collect();
+    if needed.is_empty() {
+        return Ok(());
+    }
+    for u in steam_local::list_users(dir) {
+        if needed.contains(u.steam_id.as_str()) {
+            let avatar = u.avatar_path.as_deref().map(|p| p.display().to_string());
+            crate::db::family::upsert_owner(db, &u.steam_id, &u.persona_name, avatar.as_deref(), 0)?;
+        }
+    }
+    Ok(())
+}
+
+fn update_placeholder(db: &Db, game: i64, app: u32, title: &str) -> AppResult<()> {
+    if !title.trim().is_empty() {
+        db.conn().execute("UPDATE games SET name=?, norm_name=? WHERE id=? AND name=?",
+            params![title, crate::db::games::norm_name(title), game, format!("Steam App {app}")])?;
+    }
+    Ok(())
+}
+
+pub(crate) fn cached_achievements(db: &Db, dir: &Path, user: &str) -> AppResult<()> {
+    let games = {
+        let conn = db.conn();
+        let mut st = conn.prepare("SELECT game_id, store_id FROM sources WHERE kind='steam'")?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    for (game, store) in games {
+        let Ok(app) = store.parse() else { continue };
+        let Some(rows) = crate::sources::steam_cache::load(dir, user, app) else { continue };
+        if rows.is_empty() { continue; }
+        let known = ach::for_game(db, game)?.into_iter()
+            .map(|a| (a.api_name.to_ascii_lowercase(), a.unlocked_at))
+            .collect::<HashMap<_, _>>();
+        let missing = rows.iter().filter(|(a, _)| !known.contains_key(&a.api_name.to_ascii_lowercase()))
+            .map(|(a, _)| a.clone()).collect::<Vec<_>>();
+        if !missing.is_empty() { ach::upsert_schema(db, game, &missing)?; }
+        for (a, time) in rows {
+            if let Some(at) = time {
+                if known.get(&a.api_name.to_ascii_lowercase()).copied().flatten().is_none_or(|old| at < old) {
+                    import_unlock(db, game, &a.api_name, at, "steam")?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn import_unlock(db: &Db, game: i64, key: &str, at: i64, origin: &str) -> AppResult<()> {
     db.conn().execute(
         "INSERT INTO achievements(game_id,api_name,name) VALUES(?1,?2,?2) ON CONFLICT DO NOTHING",
@@ -196,7 +339,7 @@ fn import_unlock(db: &Db, game: i64, key: &str, at: i64, origin: &str) -> AppRes
         ach::record_unlock(db, game, key, at, origin)?,
         ach::UnlockOutcome::New
     ) {
-        db.conn().execute("UPDATE unlocks SET notified=1 WHERE achievement_id=(SELECT id FROM achievements WHERE game_id=? AND api_name=?)",params![game,key])?;
+        db.conn().execute("UPDATE unlocks SET notified=1 WHERE achievement_id=(SELECT id FROM achievements WHERE game_id=? AND api_name COLLATE NOCASE=?)",params![game,key])?;
     }
     Ok(())
 }
@@ -227,31 +370,71 @@ fn keep_playtime(db: &Db, game: i64, local: u32) -> AppResult<()> {
     Ok(())
 }
 
-pub async fn steam_library(d: &SyncDeps, progress: impl Fn(SyncProgress)) -> AppResult<()> {
+#[derive(Clone, Copy)]
+pub enum SteamSyncScope {
+    Full,
+    RecentSince(i64),
+    Game(u32),
+}
+
+impl SteamSyncScope {
+    fn selected_apps(self, d: &SyncDeps, user: &str) -> AppResult<Option<HashSet<u32>>> {
+        let since = match self {
+            Self::Full => return Ok(None),
+            Self::Game(appid) => return Ok(Some(HashSet::from([appid]))),
+            Self::RecentSince(since) => since,
+        };
+        let mut apps = HashSet::new();
+        if let Some(dir) = d.paths.steam_dir.as_deref() {
+            apps.extend(steam_local::account_playtime(dir, user).into_iter().filter_map(
+                |(appid, time)| time.last_played.filter(|&at| at >= since).map(|_| appid),
+            ));
+        }
+        let conn = d.db.conn();
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT sources.store_id FROM sessions
+             JOIN sources ON sources.id = sessions.source_id
+             WHERE sources.kind = 'steam' AND sessions.ended_at >= ?1",
+        )?;
+        for id in stmt.query_map([since], |row| row.get::<_, String>(0))? {
+            apps.extend(id?.parse::<u32>().ok());
+        }
+        Ok(Some(apps))
+    }
+}
+
+pub async fn steam_library(
+    d: &SyncDeps,
+    scope: SteamSyncScope,
+    progress: impl Fn(SyncProgress),
+) -> AppResult<()> {
     progress(report("steam", 0, 0));
-    let result = sync_owned(d, None, &progress).await;
+    let result = sync_owned(d, scope, &progress).await;
     finish(progress, result)
 }
 pub async fn steam_public_sync(
     d: &SyncDeps,
     public: &SteamPublic,
+    scope: SteamSyncScope,
     progress: impl Fn(SyncProgress),
 ) -> AppResult<()> {
     progress(report("steam", 0, 0));
-    let result = sync_public(d, public, &progress).await;
+    let result = sync_public(d, public, scope, &progress).await;
     finish(progress, result)
 }
 pub async fn steam_game(d: &SyncDeps, appid: u32) -> AppResult<()> {
-    sync_owned(d, Some(appid), &|_| {}).await
+    sync_owned(d, SteamSyncScope::Game(appid), &|_| {}).await
 }
 async fn sync_public(
     d: &SyncDeps,
     public: &SteamPublic,
+    scope: SteamSyncScope,
     progress: &impl Fn(SyncProgress),
 ) -> AppResult<()> {
     let Some(user) = d.steam_id.as_deref() else {
         return Err(AppError::Api("Conta Steam não selecionada".into()));
     };
+    let selected = scope.selected_apps(d, user)?;
     let local_pt = d
         .paths
         .steam_dir
@@ -270,7 +453,9 @@ async fn sync_public(
             .collect::<Result<Vec<_>, _>>()?;
         rows.into_iter()
             .filter_map(|(game, store)| Some((game, store.parse::<u32>().ok()?)))
-            .filter(|&(_, appid)| appid != 228980)
+            .filter(|&(_, appid)| {
+                appid != 228980 && selected.as_ref().is_none_or(|apps| apps.contains(&appid))
+            })
             .collect()
     };
     let local_of = |appid: u32| {
@@ -306,6 +491,9 @@ async fn sync_public(
             }
         };
         // O XML público tem só 1 casa decimal de hora: vale o maior dos dois, gravado uma vez.
+        if let Some(title) = stats.game_name.as_deref() {
+            update_placeholder(&d.db, game, appid, title)?;
+        }
         let best = local_mins.max(stats.playtime_minutes.unwrap_or(0));
         if best > 0 {
             playtime(&d.db, game, best)?;
@@ -318,7 +506,7 @@ async fn sync_public(
                 let tx = conn.transaction()?;
                 for (key, pct) in percentages {
                     tx.execute(
-                        "UPDATE achievements SET global_pct=? WHERE game_id=? AND api_name=?",
+                        "UPDATE achievements SET global_pct=? WHERE game_id=? AND api_name COLLATE NOCASE=?",
                         params![pct, game, key],
                     )?;
                 }
@@ -342,30 +530,122 @@ async fn sync_public(
 }
 async fn sync_owned(
     d: &SyncDeps,
-    only: Option<u32>,
+    scope: SteamSyncScope,
     progress: &impl Fn(SyncProgress),
 ) -> AppResult<()> {
     let (Some(api), Some(user)) = (&d.steam, &d.steam_id) else {
         return Err(AppError::Api("Steam não configurada".into()));
     };
-    let games = api.owned_games(user).await?;
+    let mut owned = api.owned_games(user).await?;
+    let mut owner_map: HashMap<u32, HashSet<String>> = HashMap::new();
+    let mut family_group = d
+        .paths
+        .steam_dir
+        .as_deref()
+        .and_then(|dir| steam_local::family_group_id(dir, user));
+    if family_group.is_none() && api.has_family_token() {
+        if let Ok(group) = api.family_group_for_user(user).await {
+            family_group = group;
+        }
+    }
+    let mut family = match family_group.as_deref() {
+        Some(group) => match api.family_library(user, group, true).await {
+            Ok(entries) => {
+                let mut games = Vec::new();
+                for entry in entries {
+                    if !entry.owner_steamids.is_empty() {
+                        owner_map
+                            .entry(entry.game.appid)
+                            .or_default()
+                            .extend(entry.owner_steamids);
+                    }
+                    games.push(entry.game);
+                }
+                games
+            }
+            Err(AppError::Api(msg)) if msg == RATE_LIMITED_MSG => return Err(AppError::Api(msg)),
+            Err(_) => {
+                eprintln!("Steam Família indisponível. Mantendo os jogos locais e compartilhados já importados.");
+                vec![]
+            }
+        },
+        None => vec![],
+    };
+    let mut selected = scope.selected_apps(d, user)?;
+    if let (SteamSyncScope::RecentSince(since), Some(apps)) = (scope, &mut selected) {
+        apps.extend(owned.iter().chain(&family).filter_map(|game| {
+            game.last_played.filter(|&at| at >= since).map(|_| game.appid)
+        }));
+    }
+    let includes = |appid| selected.as_ref().is_none_or(|apps| apps.contains(&appid));
+
+    // Os jogos da coleção já identificados no catálogo local não precisam
+    // de uma consulta à loja por título (uma família pode ter centenas).
+    let mut local_family = Vec::new();
+    if let Some(dir) = d.paths.steam_dir.as_deref() {
+        let local_owners = steam_local::family_app_owners(dir, user);
+        for (app, owners) in &local_owners {
+            owner_map
+                .entry(*app)
+                .or_default()
+                .extend(owners.iter().cloned());
+        }
+        let _ = seed_local_family_owners(&d.db, dir, &local_owners);
+        let collection = steam_local::family_collection(dir, user);
+        if collection.dynamic {
+            family.retain(|game| !collection.removed.contains(&game.appid));
+        }
+        let mut known: HashSet<_> = family.iter().map(|g| g.appid).collect();
+        let catalog = crate::sources::steam_cache::catalog(dir);
+        let times = steam_local::account_playtime(dir, user);
+        for appid in steam_local::family_apps(dir, user) {
+            if !includes(appid) || !known.insert(appid) { continue; }
+            let time = times.get(&appid);
+            let game = crate::sources::steam_api::OwnedGame {
+                appid,
+                name: catalog.get(&appid).cloned().unwrap_or_else(|| format!("Steam App {appid}")),
+                playtime_minutes: time.map_or(0, |t| t.playtime_minutes),
+                last_played: time.and_then(|t| t.last_played),
+            };
+            if catalog.contains_key(&appid) {
+                local_family.push(game);
+            } else {
+                family.push(game);
+            }
+        }
+    }
+    owned.retain(|game| includes(game.appid));
+    family.retain(|game| includes(game.appid));
+    let mut removed = api.filter_games(&mut family).await;
+    family.extend(local_family);
+    removed.extend(api.filter_games(&mut owned).await);
+    removed.extend([431960, 1905180]);
+    remove_steam_appids(&d.db, &removed)?;
     let local = installed(d)?;
     let mut queue = Vec::new();
-    for g in games
+    let mut owned_ids = HashSet::new();
+    for g in owned
         .into_iter()
-        .filter(|g| only.is_none_or(|id| id == g.appid))
+        .filter(|g| !matches!(g.appid, 431960 | 1905180))
     {
+        owned_ids.insert(g.appid);
         let game = steam_source(
             &d.db,
             g.appid,
             &g.name,
             local.get(&g.appid).map(|x| x.install_dir.as_path()),
+            "own",
         )?;
+        update_placeholder(&d.db, game, g.appid, &g.name)?;
+        if let Some(owners) = owner_map.get(&g.appid) {
+            let list: Vec<String> = owners.iter().cloned().collect();
+            crate::db::family::add_game_owners(&d.db, game, &list)?;
+        }
         playtime(&d.db, game, g.playtime_minutes)?;
         if let Some(last) = g.last_played.filter(|t| *t > 0) {
             crate::db::settings::set(&d.db, &format!("steamLastPlayed:{}", g.appid), &last)?;
         }
-        if only.is_some()
+        if selected.is_some()
             || g.playtime_minutes > 0
             || !d.db.conn().query_row(
                 "SELECT EXISTS(SELECT 1 FROM achievements WHERE game_id=?)",
@@ -376,9 +656,59 @@ async fn sync_owned(
             queue.push((game, g.appid));
         }
     }
+    for g in family
+        .into_iter()
+        .filter(|g| !matches!(g.appid, 431960 | 1905180))
+    {
+        let game = steam_source(
+            &d.db,
+            g.appid,
+            &g.name,
+            local.get(&g.appid).map(|x| x.install_dir.as_path()),
+            "family",
+        )?;
+        update_placeholder(&d.db, game, g.appid, &g.name)?;
+        if let Some(owners) = owner_map.get(&g.appid) {
+            let list: Vec<String> = owners.iter().cloned().collect();
+            crate::db::family::add_game_owners(&d.db, game, &list)?;
+        }
+        if !owned_ids.contains(&g.appid) {
+            keep_playtime(&d.db, game, g.playtime_minutes)?;
+            if let Some(last) = g.last_played.filter(|t| *t > 0) {
+                crate::db::settings::set(
+                    &d.db,
+                    &format!("steamLastPlayed:{}", g.appid),
+                    &last,
+                )?;
+            }
+            if selected.is_some() || g.playtime_minutes > 0 || g.last_played.is_some() {
+                queue.push((game, g.appid));
+            }
+        }
+    }
+    let owner_ids: Vec<String> = owner_map
+        .iter()
+        .filter(|(appid, _)| !matches!(scope, SteamSyncScope::Game(_)) || includes(**appid))
+        .flat_map(|(_, owners)| owners.iter().cloned())
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    if !owner_ids.is_empty() {
+        if let Ok(summaries) = api.player_summaries(&owner_ids).await {
+            let now = chrono::Utc::now().timestamp();
+            for (steam_id, summary) in summaries {
+                let avatar = (!summary.avatar_url.is_empty()).then_some(summary.avatar_url.as_str());
+                let _ = crate::db::family::upsert_owner(&d.db, &steam_id, &summary.name, avatar, now);
+            }
+        }
+    }
     progress(report("steam", 0, queue.len()));
+    // Só vale como conta privada se, na sincronização completa, nenhum jogo puder ser lido.
+    let mut private_error = None;
+    let mut any_read = false;
     for (i, &(game, appid)) in queue.iter().enumerate() {
         let one = async {
+            let mut read = false;
             let schema = api.schema(appid).await?;
             if !schema.is_empty() {
                 ach::upsert_schema(&d.db, game, &schema)?;
@@ -388,13 +718,15 @@ async fn sync_owned(
                     let tx = conn.transaction()?;
                     for (key, pct) in percentages {
                         tx.execute(
-                            "UPDATE achievements SET global_pct=? WHERE game_id=? AND api_name=?",
+                            "UPDATE achievements SET global_pct=? WHERE game_id=? AND api_name COLLATE NOCASE=?",
                             params![pct, game, key],
                         )?;
                     }
                     tx.commit()?;
                 }
-                for a in api.player_achievements(user, appid).await? {
+                let unlocks = api.player_achievements(user, appid).await?;
+                read = true;
+                for a in unlocks {
                     if let Some(at) = a.unlocked_at {
                         let at = if at > 0 {
                             at
@@ -406,17 +738,24 @@ async fn sync_owned(
                     }
                 }
             }
-            AppResult::Ok(())
+            AppResult::Ok(read)
         };
         match one.await {
-            Ok(()) => {}
+            Ok(read) => any_read |= read,
             Err(e) if is_fatal_sync_error(&e) => return Err(e),
+            Err(e) if is_private_error(&e) => {
+                eprintln!("sincronização Steam: jogo {appid} ignorado: {e}");
+                private_error = Some(e);
+            }
             // Um jogo com problema não derruba a biblioteca inteira.
             Err(e) => eprintln!("sincronização Steam: jogo {appid} ignorado: {e}"),
         }
         progress(report("steam", i + 1, queue.len()));
     }
-    Ok(())
+    match private_error {
+        Some(e) if !any_read && matches!(scope, SteamSyncScope::Full) => Err(e),
+        _ => Ok(()),
+    }
 }
 
 #[cfg(test)]
@@ -490,7 +829,7 @@ mod tests {
             steam_id: Some("1".into()),
             paths: StorePaths::default(),
         };
-        steam_library(&d, |_| {}).await.unwrap();
+        steam_library(&d, SteamSyncScope::Full, |_| {}).await.unwrap();
         steam_game(&d, 1).await.unwrap();
         let (game, src) = attach(&d.db, NewSource::new("folder", "path", "A"), "A", None).unwrap();
         let rows = ach::for_game(&d.db, game).unwrap();
@@ -524,7 +863,7 @@ mod tests {
         };
         crate::db::folders::add(&d.db, "games", dir.path().to_str().unwrap()).unwrap();
         stores(&d, |_| {}).unwrap();
-        assert!(steam_library(&d, |_| {})
+        assert!(steam_library(&d, SteamSyncScope::Full, |_| {})
             .await
             .unwrap_err()
             .to_string()
@@ -585,7 +924,7 @@ mod tests {
             paths: StorePaths::default(),
         };
         let public = SteamPublic::new(&server.base_url(), &server.base_url());
-        steam_public_sync(&d, &public, |_| {}).await.unwrap();
+        steam_public_sync(&d, &public, SteamSyncScope::Full, |_| {}).await.unwrap();
 
         assert_eq!(crate::db::games::minutes(&db, game).unwrap(), 630);
         let rows = ach::for_game(&db, game).unwrap();
@@ -629,6 +968,42 @@ mod tests {
         tmp
     }
     #[tokio::test]
+    async fn recent_public_sync_only_requests_recent_steam_sessions() {
+        let server = httpmock::MockServer::start_async().await;
+        let (d, public) = public_deps(&server, None);
+        for (appid, ended_at) in [(1, 100), (2, 200)] {
+            attach(
+                &d.db,
+                NewSource::new("steam", &appid.to_string(), &format!("Game {appid}")),
+                &format!("Game {appid}"),
+                Some(appid),
+            )
+            .unwrap();
+            d.db.conn()
+                .execute(
+                    "INSERT INTO sessions (game_id, source_id, started_at, ended_at)
+                     SELECT game_id, id, ?2 - 1, ?2 FROM sources WHERE kind = 'steam' AND store_id = ?1",
+                    params![appid.to_string(), ended_at],
+                )
+                .unwrap();
+        }
+        let old = server.mock_async(|when, then| {
+            when.path(format!("/profiles/{ROOT_ID}/stats/1/"));
+            then.status(404);
+        }).await;
+        let recent = server.mock_async(|when, then| {
+            when.path(format!("/profiles/{ROOT_ID}/stats/2/"));
+            then.status(404);
+        }).await;
+
+        steam_public_sync(&d, &public, SteamSyncScope::RecentSince(150), |_| {})
+            .await
+            .unwrap();
+        old.assert_calls_async(0).await;
+        recent.assert_async().await;
+    }
+
+    #[tokio::test]
     async fn repeated_public_syncs_do_not_invent_playtime() {
         let server = httpmock::MockServer::start_async().await;
         server
@@ -640,11 +1015,11 @@ mod tests {
         let local = local_playtime_dir(627);
         let (d, public) = public_deps(&server, Some(local.path().to_path_buf()));
         attach(&d.db, NewSource::new("steam", "526870", "S"), "S", Some(526870)).unwrap();
-        steam_public_sync(&d, &public, |_| {}).await.unwrap();
-        steam_public_sync(&d, &public, |_| {}).await.unwrap();
+        steam_public_sync(&d, &public, SteamSyncScope::Full, |_| {}).await.unwrap();
+        steam_public_sync(&d, &public, SteamSyncScope::Full, |_| {}).await.unwrap();
         assert!(deltas(&d.db) <= 3, "deltas = {}", deltas(&d.db));
         let after_two = deltas(&d.db);
-        steam_public_sync(&d, &public, |_| {}).await.unwrap();
+        steam_public_sync(&d, &public, SteamSyncScope::Full, |_| {}).await.unwrap();
         assert_eq!(deltas(&d.db), after_two);
         assert!(after_two <= 3);
         // a segunda leitura não pode gerar o vai-e-volta 630 -> 627 -> 630
@@ -680,7 +1055,7 @@ mod tests {
         attach(&d.db, NewSource::new("steam", "1", "A"), "A", Some(1)).unwrap();
         let (b, _) = attach(&d.db, NewSource::new("steam", "2", "B"), "B", Some(2)).unwrap();
         attach(&d.db, NewSource::new("emu", "CODEX:777", "E"), "E", Some(777)).unwrap();
-        steam_public_sync(&d, &public, |_| {}).await.unwrap();
+        steam_public_sync(&d, &public, SteamSyncScope::Full, |_| {}).await.unwrap();
         bad.assert_async().await;
         good.assert_async().await;
         assert_eq!(emu.calls_async().await, 0);
@@ -704,7 +1079,7 @@ mod tests {
         let (d, public) = public_deps(&server, None);
         attach(&d.db, NewSource::new("steam", "1", "A"), "A", Some(1)).unwrap();
         attach(&d.db, NewSource::new("steam", "2", "B"), "B", Some(2)).unwrap();
-        let err = steam_public_sync(&d, &public, |_| {}).await.unwrap_err();
+        let err = steam_public_sync(&d, &public, SteamSyncScope::Full, |_| {}).await.unwrap_err();
         assert_eq!(err.to_string(), RATE_LIMITED_MSG);
         assert_eq!(next.calls_async().await, 0);
     }
@@ -793,9 +1168,119 @@ mod tests {
             steam_id: Some("1".into()),
             paths: StorePaths::default(),
         };
-        steam_library(&d, |_| {}).await.unwrap();
+        steam_library(&d, SteamSyncScope::Full, |_| {}).await.unwrap();
         let b = games::list(&d.db, &Default::default()).unwrap().into_iter().find(|g| g.name == "B").unwrap();
         assert_eq!(ach::for_game(&d.db, b.id).unwrap().len(), 1);
+    }
+    #[test]
+    fn family_collection_is_account_scoped_and_preserves_playtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("userdata/1/config");
+        std::fs::create_dir_all(config.join("cloudstorage")).unwrap();
+        let value = serde_json::json!({"name":"Orbit Família","added":[12,12,13],"removed":[13]}).to_string();
+        let entries = serde_json::json!([["user-collections.a", {"value":value}]]);
+        std::fs::write(config.join("cloudstorage/cloud-storage-namespace-1.json"), entries.to_string()).unwrap();
+        std::fs::write(config.join("localconfig.vdf"),
+            r#""UserLocalConfigStore" { "Software" { "Valve" { "Steam" { "apps" { "12" { "Playtime" "81" } } } } } }"#).unwrap();
+        let user = "76561197960265729";
+        let d = SyncDeps { db: Arc::new(Db::open_in_memory().unwrap()), steam: None,
+            steam_id: Some(user.into()), paths: StorePaths::default() };
+        assert!(steam_local::family_apps(dir.path(), "76561197960265730").is_empty());
+        for _ in 0..2 { import_family_collection(&d, dir.path(), user).unwrap(); }
+        let list = games::list(&d.db, &Default::default()).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(games::minutes(&d.db, list[0].id).unwrap(), 81);
+        assert_eq!(games::sources_of(&d.db, list[0].id).unwrap()[0].steam_origin, "family");
+    }
+
+    #[tokio::test]
+    async fn owned_sync_imports_family_games_as_a_separate_origin() {
+        let server = httpmock::MockServer::start_async().await;
+        server
+            .mock_async(|when, then| {
+                when.path("/IPlayerService/GetOwnedGames/v1");
+                then.status(200).body(
+                    r#"{"response":{"games":[{"appid":1,"name":"Conta principal"}]}}"#,
+                );
+            })
+            .await;
+        server
+            .mock_async(|when, then| {
+                when.path("/IFamilyGroupsService/GetSharedLibraryApps/v1");
+                then.status(200).body(
+                    r#"{"response":{"apps":[{"appid":2,"name":"Família"}]}}"#,
+                );
+            })
+            .await;
+        server
+            .mock_async(|when, then| {
+                when.path("/ISteamUserStats/GetSchemaForGame/v2");
+                then.status(200).body(r#"{"game":{"availableGameStats":{}}}"#);
+            })
+            .await;
+        server
+            .mock_async(|when, then| {
+                when.path("/api/appdetails");
+                then.status(200).body(
+                    r#"{"1":{"success":true,"data":{"type":"game"}},"2":{"success":true,"data":{"type":"game"}}}"#,
+                );
+            })
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let account = "1";
+        let config = dir
+            .path()
+            .join("userdata")
+            .join(account)
+            .join("config");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(
+            config.join("localconfig.vdf"),
+            r#" "UserLocalConfigStore" { "FamilyGroup" { "groupid" "123" } } "#,
+        )
+        .unwrap();
+        let d = SyncDeps {
+            db: Arc::new(Db::open_in_memory().unwrap()),
+            steam: Some(SteamApi::new_with_store(
+                &server.base_url(),
+                &server.base_url(),
+                "key".into(),
+            )),
+            steam_id: Some("76561197960265729".into()),
+            paths: StorePaths {
+                steam_dir: Some(dir.path().to_path_buf()),
+                ..Default::default()
+            },
+        };
+
+        settings::set(&d.db, "steamFamilyUnavailable", &true).unwrap();
+        steam_library(&d, SteamSyncScope::Full, |_| {}).await.unwrap();
+
+        let list = games::list(&d.db, &Default::default()).unwrap();
+        let own = list.iter().find(|g| g.name == "Conta principal").unwrap();
+        let family = list.iter().find(|g| g.name == "Família").unwrap();
+        let own_source = games::sources_of(&d.db, own.id).unwrap()[0].clone();
+        let family_source = games::sources_of(&d.db, family.id).unwrap()[0].clone();
+        assert_eq!(own_source.steam_origin, "own");
+        assert_eq!(family_source.steam_origin, "family");
+        assert_eq!(
+            games::source_kinds(&family_source),
+            vec!["steam_family".to_string()]
+        );
+    }
+    #[test]
+    fn removed_non_game_source_deletes_orphan_game() {
+        let db = Db::open_in_memory().unwrap();
+        let mut source = NewSource::new("steam", "1905180", "OBS Studio");
+        source.steam_origin = "own".into();
+        games::upsert_source(&db, &source).unwrap();
+
+        remove_steam_appids(&db, &HashSet::from([1905180])).unwrap();
+
+        assert_eq!(
+            games::list(&db, &Default::default()).unwrap().len(),
+            0
+        );
     }
     #[tokio::test]
     async fn public_error_does_not_lower_stored_playtime() {
@@ -810,7 +1295,7 @@ mod tests {
         let (d, public) = public_deps(&server, Some(local.path().to_path_buf()));
         let (g, _) = attach(&d.db, NewSource::new("steam", "526870", "S"), "S", Some(526870)).unwrap();
         playtime(&d.db, g, 630).unwrap();
-        steam_public_sync(&d, &public, |_| {}).await.unwrap();
+        steam_public_sync(&d, &public, SteamSyncScope::Full, |_| {}).await.unwrap();
         assert_eq!(stored_playtime(&d.db, g), 630);
         assert_eq!(deltas(&d.db), 0);
     }
@@ -827,10 +1312,10 @@ mod tests {
         let (d, public) = public_deps(&server, Some(local.path().to_path_buf()));
         attach(&d.db, NewSource::new("steam", "1", "A"), "A", Some(1)).unwrap();
         let (b, _) = attach(&d.db, NewSource::new("steam", "526870", "B"), "B", Some(526870)).unwrap();
-        steam_public_sync(&d, &public, |_| {}).await.unwrap_err();
+        steam_public_sync(&d, &public, SteamSyncScope::Full, |_| {}).await.unwrap_err();
         assert_eq!(stored_playtime(&d.db, b), 627);
         playtime(&d.db, b, 630).unwrap();
-        steam_public_sync(&d, &public, |_| {}).await.unwrap_err();
+        steam_public_sync(&d, &public, SteamSyncScope::Full, |_| {}).await.unwrap_err();
         assert_eq!(stored_playtime(&d.db, b), 630);
     }
     #[test]
@@ -897,8 +1382,7 @@ mod tests {
     async fn regression_owned_stops_on_account_errors() {
         for (status,body,message) in [
             (429,"","limitou"),
-            (403,"Forbidden","chave da Steam recusada"),
-            (403,r#"{"playerstats":{"error":"Profile is not public"}}"#,"privados")
+            (403,"Forbidden","chave da Steam recusada")
         ] {
             let server=httpmock::MockServer::start_async().await;
             server.mock_async(|w,t|{w.path("/IPlayerService/GetOwnedGames/v1");
@@ -907,9 +1391,63 @@ mod tests {
             server.mock_async(|w,t|{w.path("/ISteamUserStats/GetSchemaForGame/v2").query_param("appid","1");t.status(status).body(body);}).await;
             let later=server.mock_async(|w,t|{w.query_param("appid","2");t.status(200).body("{}");}).await;
             let d=SyncDeps{db:Arc::new(Db::open_in_memory().unwrap()),steam:Some(SteamApi::new(&server.base_url(),"test".into())),steam_id:Some("1".into()),paths:StorePaths::default()};
-            let error=steam_library(&d,|_|{}).await.unwrap_err();
+            let error=steam_library(&d, SteamSyncScope::Full, |_|{}).await.unwrap_err();
             assert!(error.to_string().contains(message),"{error}");
             later.assert_calls_async(0).await;
         }
+    }
+    /// Dois jogos com conquistas; `private` lista os appids que a Steam recusa.
+    async fn owned_with_private(private: &[&str], scope: SteamSyncScope) -> (AppResult<()>, i64) {
+        let server = httpmock::MockServer::start_async().await;
+        server.mock_async(|w, t| {
+            w.path("/IPlayerService/GetOwnedGames/v1");
+            t.status(200).body(r#"{"response":{"games":[{"appid":1,"name":"A","playtime_forever":10,"rtime_last_played":500},{"appid":2,"name":"B","playtime_forever":20}]}}"#);
+        }).await;
+        server.mock_async(|w, t| {
+            w.path("/ISteamUserStats/GetSchemaForGame/v2");
+            t.status(200).body(r#"{"game":{"availableGameStats":{"achievements":[{"name":"ACH","displayName":"Conquista"}]}}}"#);
+        }).await;
+        server.mock_async(|w, t| {
+            w.path("/ISteamUserStats/GetGlobalAchievementPercentagesForApp/v2");
+            t.status(200).body("{}");
+        }).await;
+        for app in ["1", "2"] {
+            let refused = private.contains(&app);
+            server.mock_async(|w, t| {
+                w.path("/ISteamUserStats/GetPlayerAchievements/v1").query_param("appid", app);
+                if refused {
+                    t.status(403).body(r#"{"playerstats":{"error":"Profile is not public","success":false}}"#);
+                } else {
+                    t.status(200).body(r#"{"playerstats":{"success":true,"achievements":[{"apiname":"ACH","achieved":1,"unlocktime":100}]}}"#);
+                }
+            }).await;
+        }
+        let d = SyncDeps {
+            db: Arc::new(Db::open_in_memory().unwrap()),
+            steam: Some(SteamApi::new(&server.base_url(), "test".into())),
+            steam_id: Some("1".into()),
+            paths: StorePaths::default(),
+        };
+        let result = steam_library(&d, scope, |_| {}).await;
+        let unlocks = d.db.conn().query_row("SELECT count(*) FROM unlocks", [], |r| r.get(0)).unwrap();
+        (result, unlocks)
+    }
+    #[tokio::test]
+    async fn one_private_game_does_not_stop_the_library() {
+        let (result, unlocks) = owned_with_private(&["1"], SteamSyncScope::Full).await;
+        result.unwrap();
+        assert_eq!(unlocks, 1);
+    }
+    #[tokio::test]
+    async fn library_with_only_private_games_reports_private_profile() {
+        let (result, unlocks) = owned_with_private(&["1", "2"], SteamSyncScope::Full).await;
+        assert!(result.unwrap_err().to_string().contains("privados"));
+        assert_eq!(unlocks, 0);
+    }
+    #[tokio::test]
+    async fn recent_private_game_does_not_blame_the_account() {
+        let (result, unlocks) = owned_with_private(&["1"], SteamSyncScope::RecentSince(400)).await;
+        result.unwrap();
+        assert_eq!(unlocks, 0);
     }
 }
