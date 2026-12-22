@@ -2,12 +2,7 @@
   <img src="docs/images/orbit-capa.png" alt="Orbit — biblioteca de jogos e conquistas para Windows. A tela inicial mostra Satisfactory e o progresso de conquistas." width="1440">
 </p>
 
-<p align="center">
-  <a href="#como-experimentar"><strong>Como experimentar</strong></a> ·
-  <a href="#o-que-o-orbit-faz">Recursos</a> ·
-  <a href="#desenvolvimento">Desenvolvimento</a> ·
-  <a href="https://github.com/dudumiranda3105/Orbit/issues">Issues</a>
-</p>
+<p align="center"><a href="#como-experimentar"><strong>Experimentar no Windows →</strong></a></p>
 
 ## O que o Orbit faz
 
