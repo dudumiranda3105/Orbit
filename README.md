@@ -58,7 +58,7 @@ npm run tauri dev
 | Testar o backend Rust | `cargo test --manifest-path src-tauri/Cargo.toml` |
 | Gerar instaladores para Windows | `npm run tauri build` |
 
-Os instaladores NSIS (`.exe`) e MSI (`.msi`) são gerados em `src-tauri/target/release/bundle/`. Consulte também o [checklist de validação no Windows](docs/checklist-v1.md).
+Os instaladores NSIS (`.exe`) e MSI (`.msi`) são gerados em `src-tauri/target/release/bundle/`.
 
 ### Login e perfil online
 
