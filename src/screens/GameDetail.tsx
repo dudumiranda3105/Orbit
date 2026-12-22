@@ -3,19 +3,25 @@ import { useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
+  ArrowSquareOut,
   Check,
   DotsThree,
   Eye,
   EyeSlash,
   FileCode,
+  FolderOpen,
   ImageSquare,
+  MagnifyingGlass,
   PencilSimple,
   SortDescending,
   SplitHorizontal,
   Star,
-} from "@phosphor-icons/react";
+  Trophy,
+} from "../components/OrbitActionIcons";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   getGame,
+  openGameFolder,
   pickImage,
   splitSource,
   updateGame,
@@ -23,12 +29,15 @@ import {
   type GamePatch,
 } from "../lib/api";
 import {
+  formatHours,
   formatPct,
   formatShortDate,
   relativeDay,
   sourceLabel,
 } from "../lib/format";
 import { AchievementRow } from "../components/AchievementRow";
+import { CustomSelect } from "../components/CustomSelect";
+import { SharedByAvatars } from "../components/SharedByAvatars";
 import { SourceIcon } from "../components/SourceIcon";
 import { Tabs } from "../components/Tabs";
 import { Banner } from "./Home";
@@ -78,6 +87,10 @@ export function GameDetail() {
   const client = useQueryClient();
   const [tab, setTab] = useState<AchFilter>("all");
   const [sort, setSort] = useState<AchSort>("recent");
+  const [achQuery, setAchQuery] = useState("");
+  const [hideSpoilers, setHideSpoilers] = useState(
+    () => localStorage.getItem("orbit.achievements.hideSpoilers") === "1",
+  );
   const [menuOpen, setMenuOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [draftName, setDraftName] = useState("");
@@ -134,15 +147,23 @@ export function GameDetail() {
 
   const visible = useMemo(() => {
     if (!g) return [];
-    const filtered = g.achievements.filter((a) =>
-      tab === "unlocked"
-        ? a.unlockedAt !== null
-        : tab === "locked"
-          ? a.unlockedAt === null
-          : true,
-    );
+    const q = achQuery.trim().toLowerCase();
+    const filtered = g.achievements.filter((a) => {
+      const okTab =
+        tab === "unlocked"
+          ? a.unlockedAt !== null
+          : tab === "locked"
+            ? a.unlockedAt === null
+            : true;
+      if (!okTab) return false;
+      if (!q) return true;
+      return (
+        a.name.toLowerCase().includes(q) ||
+        a.description.toLowerCase().includes(q)
+      );
+    });
     return sortAchievements(filtered, sort);
-  }, [g, tab, sort]);
+  }, [g, tab, sort, achQuery]);
 
   if (error) {
     return (
@@ -352,33 +373,68 @@ export function GameDetail() {
               </div>
             ) : (
               <>
-                <div className="toolbar" style={{ marginTop: 0 }}>
-                  <Tabs options={filterOptions} value={tab} onChange={setTab} />
-                  <label className="sp pill">
-                    <SortDescending />
-                    <select
-                      aria-label="Ordenar conquistas"
-                      value={sort}
-                      onChange={(e) => setSort(e.target.value as AchSort)}
-                    >
-                      <option value="recent">Mais recentes primeiro</option>
-                      <option value="rarity">Mais raras primeiro</option>
-                      <option value="name">Nome</option>
-                    </select>
-                  </label>
+                <div className="achievement-heading">
+                  <h2><Trophy size={23} weight="duotone" />Conquistas</h2>
+                  {g.total > 0 && <span>{pct}% completo</span>}
                 </div>
                 {g.total > 0 && (
                   <div className="prog">
-                    <div className="bar">
+                    <div className="bar" role="progressbar" aria-label="Conquistas desbloqueadas"
+                      aria-valuenow={g.unlocked} aria-valuemin={0} aria-valuemax={g.total}>
                       <b style={{ width: pct + "%" }} />
                     </div>
-                    <span>{pct}% completo</span>
                   </div>
                 )}
+                <div className="toolbar ach-toolbar" style={{ marginTop: 0 }}>
+                  <Tabs options={filterOptions} value={tab} onChange={setTab} />
+                  <label className="ach-search">
+                    <MagnifyingGlass size={16} aria-hidden="true" />
+                    <input
+                      type="search"
+                      aria-label="Buscar conquistas"
+                      placeholder="Buscar conquista…"
+                      value={achQuery}
+                      onChange={(e) => setAchQuery(e.target.value)}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className={"pill spoiler-toggle" + (hideSpoilers ? " on" : "")}
+                    aria-pressed={hideSpoilers}
+                    title="Ocultar descrições de conquistas bloqueadas"
+                    onClick={() => {
+                      const next = !hideSpoilers;
+                      setHideSpoilers(next);
+                      localStorage.setItem(
+                        "orbit.achievements.hideSpoilers",
+                        next ? "1" : "0",
+                      );
+                    }}
+                  >
+                    {hideSpoilers ? <EyeSlash size={16} /> : <Eye size={16} />}
+                    Anti-spoiler
+                  </button>
+                  <CustomSelect
+                    ariaLabel="Ordenar conquistas"
+                    value={sort}
+                    prefixIcon={<SortDescending size={16} aria-hidden="true" />}
+                    options={[
+                      { value: "recent", label: "Mais recentes primeiro" },
+                      { value: "rarity", label: "Mais raras primeiro" },
+                      { value: "name", label: "Nome" },
+                    ]}
+                    onChange={(v) => setSort(v)}
+                  />
+                </div>
                 {visible.length ? (
                   <div id="gameAch">
                     {visible.map((a) => (
-                      <AchievementRow key={a.id} ach={a} showGame={false} />
+                      <AchievementRow
+                        key={a.id}
+                        ach={a}
+                        showGame={false}
+                        hideLockedDescription={hideSpoilers}
+                      />
                     ))}
                   </div>
                 ) : (
@@ -405,10 +461,31 @@ export function GameDetail() {
                 ))}
               </b>
             </div>
+            {g.sharedBy && g.sharedBy.length > 0 && (
+              <div>
+                <span>Compartilhado por</span>
+                <b className="fact-shared">
+                  <SharedByAvatars owners={g.sharedBy} />
+                </b>
+              </div>
+            )}
             <div>
               <span>Última vez</span>
               <b>{g.lastPlayed ? relativeDay(g.lastPlayed) : "Nunca jogado"}</b>
             </div>
+            {g.lastSession && (
+              <div>
+                <span>Última sessão</span>
+                <b>
+                  {formatHours(g.lastSession.minutes)} ·{" "}
+                  {g.lastSession.unlocks === 0
+                    ? "nenhuma conquista"
+                    : g.lastSession.unlocks === 1
+                      ? "1 conquista"
+                      : `${g.lastSession.unlocks} conquistas`}
+                </b>
+              </div>
+            )}
             <div>
               <span>Primeira vez</span>
               <b>
@@ -451,6 +528,50 @@ export function GameDetail() {
               <div>
                 <span>Favorito</span>
                 <b>#{g.favoriteRank}</b>
+              </div>
+            )}
+            {(g.folder || g.steamAppid) && (
+              <div className="fact-shortcuts">
+                {g.folder && (
+                  <button
+                    type="button"
+                    className="btn soft sm"
+                    onClick={() => {
+                      openGameFolder(g.id).catch((e) => setActionError(String(e)));
+                    }}
+                  >
+                    <FolderOpen size={15} />
+                    Abrir pasta
+                  </button>
+                )}
+                {g.steamAppid && (
+                  <>
+                    <button
+                      type="button"
+                      className="btn soft sm"
+                      onClick={() => {
+                        void openUrl(
+                          `https://store.steampowered.com/app/${g.steamAppid}`,
+                        ).catch((e) => setActionError(String(e)));
+                      }}
+                    >
+                      <ArrowSquareOut size={15} />
+                      Página na Steam
+                    </button>
+                    <button
+                      type="button"
+                      className="btn soft sm"
+                      onClick={() => {
+                        void openUrl(
+                          `https://steamcommunity.com/app/${g.steamAppid}/guides/`,
+                        ).catch((e) => setActionError(String(e)));
+                      }}
+                    >
+                      <ArrowSquareOut size={15} />
+                      Guias
+                    </button>
+                  </>
+                )}
               </div>
             )}
           </aside>

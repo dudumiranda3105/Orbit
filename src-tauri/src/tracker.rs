@@ -169,7 +169,16 @@ impl SessionTracker {
 }
 fn directories(db: &Db) -> AppResult<Vec<GameDir>> {
     let conn = db.conn();
-    let mut stmt=conn.prepare("SELECT game_id,id,install_dir,exe_path FROM sources WHERE installed=1 AND (install_dir IS NOT NULL OR exe_path IS NOT NULL) ORDER BY id DESC")?;
+    let mut stmt = conn.prepare(
+        "SELECT s.game_id, s.id, s.install_dir, s.exe_path \
+         FROM sources s \
+         JOIN games g ON g.id = s.game_id \
+         WHERE s.installed = 1 \
+           AND (s.install_dir IS NOT NULL OR s.exe_path IS NOT NULL) \
+           AND COALESCE(g.steam_appid, 0) NOT IN (228980, 431960, 1905180) \
+           AND g.norm_name NOT IN ('wallpaper engine', 'obs studio', 'steamworks common redistributables') \
+         ORDER BY s.id DESC",
+    )?;
     let rows = stmt.query_map([], |r| {
         Ok(GameDir {
             game_id: r.get(0)?,
@@ -239,14 +248,22 @@ pub fn run_tracker(db: Arc<Db>, app: tauri::AppHandle) -> tauri::async_runtime::
                     tracker.stop_checkpoints(game_id);
                 }
             }
-            *app.state::<crate::commands::Runtime>()
-                .playing
-                .lock()
-                .unwrap() = tracker
+            let runtime = app.state::<crate::commands::Runtime>();
+            *runtime.playing.lock().unwrap() = tracker
                 .active
                 .iter()
                 .map(|(&id, a)| (id, a.source))
                 .collect();
+            let active_presence = tracker
+                .active
+                .iter()
+                .max_by_key(|(_, a)| a.start)
+                .map(|(&game_id, a)| crate::discord::ActivePresence {
+                    game_id,
+                    source_id: a.source,
+                    started_at: a.start,
+                });
+            runtime.discord.set_active(active_presence);
             for event in events {
                 let name = match event {
                     TrackerEvent::Started { .. } => "game-started",

@@ -51,7 +51,7 @@ pub fn activity(db: &Db, from: NaiveDate, to: NaiveDate) -> AppResult<Vec<Activi
     }
     let conn = db.conn();
     let mut sessions = conn
-        .prepare("SELECT t.started_at,t.ended_at FROM sessions t LEFT JOIN sources s ON t.source_id=s.id
+        .prepare("SELECT t.started_at,t.ended_at FROM sessions t JOIN games g ON g.id=t.game_id LEFT JOIN sources s ON t.source_id=s.id
 WHERE t.started_at<?2 AND t.ended_at>?1 AND (s.kind IS NULL OR s.kind!='steam')")?;
     let mut rows = sessions.query(params![start, end])?;
     while let Some(row) = rows.next()? {
@@ -72,7 +72,7 @@ WHERE t.started_at<?2 AND t.ended_at>?1 AND (s.kind IS NULL OR s.kind!='steam')"
         }
     }
     let mut deltas = conn.prepare(
-        "SELECT day,sum(minutes) FROM steam_deltas WHERE day BETWEEN ? AND ? GROUP BY day",
+        "SELECT day,sum(minutes) FROM steam_deltas d JOIN games g ON g.id=d.game_id WHERE day BETWEEN ? AND ? GROUP BY day",
     )?;
     let mut rows = deltas.query(params![from.to_string(), to.to_string()])?;
     while let Some(row) = rows.next()? {
@@ -83,7 +83,8 @@ WHERE t.started_at<?2 AND t.ended_at>?1 AND (s.kind IS NULL OR s.kind!='steam')"
         }
     }
     let mut unlocks =
-        conn.prepare("SELECT unlocked_at FROM unlocks WHERE unlocked_at>=? AND unlocked_at<?")?;
+        conn.prepare("SELECT unlocked_at FROM unlocks u JOIN achievements a ON a.id=u.achievement_id
+                      JOIN games g ON g.id=a.game_id WHERE unlocked_at>=? AND unlocked_at<?")?;
     let mut rows = unlocks.query(params![start, end])?;
     while let Some(row) = rows.next()? {
         let day = Local
@@ -193,7 +194,8 @@ pub fn rarest_unlocked(db: &Db, n: usize) -> AppResult<Vec<AchRow>> {
 pub fn unlocks_by_origin(db: &Db) -> AppResult<Vec<(String, i64)>> {
     let c = db.conn();
     let mut stmt =
-        c.prepare("SELECT origin,count(*) FROM unlocks GROUP BY origin ORDER BY origin")?;
+        c.prepare("SELECT origin,count(*) FROM unlocks u JOIN achievements a ON a.id=u.achievement_id
+                   JOIN games g ON g.id=a.game_id GROUP BY origin ORDER BY origin")?;
     let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
     Ok(rows.collect::<Result<_, _>>()?)
 }

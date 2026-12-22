@@ -62,7 +62,7 @@ pub fn upsert_schema(db: &Db, game_id: i64, list: &[SchemaAch]) -> AppResult<()>
         tx.execute(
             "INSERT INTO achievements (game_id, api_name, name, description, icon, icon_gray)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(game_id, api_name) DO UPDATE SET
+             ON CONFLICT(game_id, api_name COLLATE NOCASE) DO UPDATE SET
                name = excluded.name, description = excluded.description,
                icon = excluded.icon, icon_gray = excluded.icon_gray",
             params![game_id, a.api_name, a.name, a.description, a.icon, a.icon_gray],
@@ -78,7 +78,7 @@ pub fn record_unlock(db: &Db, game_id: i64, api_name: &str, unlocked_at: i64, or
     let tx = conn.transaction()?;
     let ach_id: i64 = tx
         .query_row(
-            "SELECT id FROM achievements WHERE game_id = ?1 AND api_name = ?2",
+            "SELECT id FROM achievements WHERE game_id = ?1 AND api_name COLLATE NOCASE = ?2",
             params![game_id, api_name],
             |r| r.get(0),
         )
@@ -122,7 +122,8 @@ pub fn for_game(db: &Db, game_id: i64) -> AppResult<Vec<AchRow>> {
 pub fn recent(db: &Db, limit: i64, origin: Option<&str>) -> AppResult<Vec<AchRow>> {
     let conn = db.conn();
     let sql = format!(
-        "{SELECT} JOIN unlocks u ON u.achievement_id = a.id
+        "{SELECT} JOIN games g ON g.id = a.game_id
+         JOIN unlocks u ON u.achievement_id = a.id
          WHERE (?1 IS NULL OR u.origin = ?1) ORDER BY u.unlocked_at DESC, a.id DESC LIMIT ?2"
     );
     let mut st = conn.prepare(&sql)?;
@@ -156,6 +157,22 @@ mod tests {
             icon: Some("i.png".into()),
             icon_gray: None,
         }
+    }
+
+    #[test]
+    fn timeline_ignores_missing_games_before_limiting_results() {
+        let (db, game) = setup();
+        record_unlock(&db, game, "A", 10, "steam").unwrap();
+        db.conn().execute_batch("PRAGMA foreign_keys=OFF;
+            INSERT INTO achievements(id,game_id,api_name,name) VALUES(99,4,'old','old');
+            INSERT INTO unlocks VALUES(99,20,'steam',1);
+            PRAGMA foreign_keys=ON;").unwrap();
+        for origin in [None, Some("steam")] {
+            let rows = recent(&db, -1, origin).unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(recent(&db, 1, origin).unwrap()[0].game_id, game);
+        }
+        assert_eq!(crate::stats::unlocks_by_origin(&db).unwrap(), vec![("steam".into(), 1)]);
     }
 
     fn date_of(db: &Db, g: i64, api: &str) -> Option<i64> {

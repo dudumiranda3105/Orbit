@@ -4,6 +4,8 @@ export function sourceLabel(kind: SourceKind | string): string {
   switch (kind) {
     case "steam":
       return "Steam";
+    case "steam_family":
+      return "Steam família";
     case "epic":
       return "Epic";
     case "gog":

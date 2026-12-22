@@ -1,5 +1,6 @@
 @import "./tokens.css";
 @import "./orbit.css";
+@import "./compact.css";
 
 * {
   box-sizing: border-box;

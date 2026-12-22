@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -14,6 +14,12 @@ pub struct OwnedGame {
     pub name: String,
     pub playtime_minutes: u32,
     pub last_played: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FamilyApp {
+    pub game: OwnedGame,
+    pub owner_steamids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,25 +56,68 @@ pub fn is_fatal_sync_error(e: &AppError) -> bool {
 }
 const NOT_FOUND_MSG: &str = "perfil Steam não encontrado";
 
+#[derive(Default)]
+struct StoreState {
+    titles: HashMap<u32, String>,
+    resume_at: Option<Instant>,
+    kinds: HashMap<u32, String>,
+}
+
 pub struct SteamApi {
+    store: std::sync::Arc<Mutex<StoreState>>,
     client: reqwest::Client,
     base_url: String,
+    store_base_url: String,
     key: String,
+    family_token: Option<String>,
     last_request: Mutex<Option<Instant>>,
 }
 
 impl SteamApi {
     pub fn new(base_url: &str, key: String) -> Self {
+        // O Orbit recria o cliente entre sincronizações. A pausa vale para toda a sessão.
+        #[cfg(not(test))]
+        static STORE: std::sync::LazyLock<std::sync::Arc<Mutex<StoreState>>> =
+            std::sync::LazyLock::new(Default::default);
         let client = reqwest::Client::builder()
             .timeout(TIMEOUT)
             .build()
             .expect("cliente HTTP da Steam");
         Self {
+            #[cfg(not(test))]
+            store: STORE.clone(),
+            #[cfg(test)]
+            store: Default::default(),
             client,
             base_url: base_url.trim_end_matches('/').to_string(),
+            #[cfg(not(test))]
+            store_base_url: "https://store.steampowered.com".into(),
+            #[cfg(test)]
+            store_base_url: base_url.trim_end_matches('/').to_string(),
             key,
+            family_token: None,
             last_request: Mutex::new(None),
         }
+    }
+
+    pub fn with_family_token(mut self, token: Option<String>) -> Self {
+        self.family_token = token.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        self
+    }
+
+    pub fn has_family_token(&self) -> bool {
+        self.family_token.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_with_store(
+        base_url: &str,
+        store_base_url: &str,
+        key: String,
+    ) -> Self {
+        let mut api = Self::new(base_url, key);
+        api.store_base_url = store_base_url.trim_end_matches('/').to_string();
+        api
     }
 
     pub async fn resolve_steam_id(&self, input: &str) -> AppResult<String> {
@@ -148,6 +197,183 @@ impl SteamApi {
                         .get("rtime_last_played")
                         .and_then(Value::as_i64)
                         .filter(|&t| t > 0),
+                })
+            })
+            .collect())
+    }
+
+    pub(crate) async fn filter_games(
+        &self,
+        games: &mut Vec<OwnedGame>,
+    ) -> HashSet<u32> {
+        let mut removed = HashSet::new();
+        for game in games.iter_mut() {
+            let mut store = self.store.lock().await;
+            if !store.kinds.contains_key(&game.appid)
+                && store.resume_at.is_none_or(|at| Instant::now() >= at)
+            {
+                match self.app_types(game, &mut store).await {
+                    Ok(types) => store.kinds.extend(types),
+                    Err(e) => eprintln!("Steam: não foi possível identificar apps: {e}"),
+                }
+            }
+            if game.name == format!("Steam App {}", game.appid) || game.name.trim().is_empty() {
+                if let Some(title) = store.titles.get(&game.appid) {
+                    game.name.clone_from(title);
+                }
+            }
+            if store.kinds.get(&game.appid).is_some_and(|kind| kind != "game") {
+                removed.insert(game.appid);
+            }
+        }
+        games.retain(|game| !removed.contains(&game.appid));
+        removed
+    }
+
+    async fn app_types(&self, game: &OwnedGame, store: &mut StoreState) -> AppResult<HashMap<u32, String>> {
+        self.throttle().await;
+        let ids = game.appid.to_string();
+        let mut url = reqwest::Url::parse(&format!(
+            "{}/api/appdetails",
+            self.store_base_url
+        ))
+        .map_err(|_| AppError::Api("endereço da loja Steam inválido".into()))?;
+        url.query_pairs_mut()
+            .append_pair("appids", &ids);
+        let response = self
+            .client
+            .get(url)
+            .send()
+            .await
+            .map_err(|e| AppError::Http(e.without_url()))?;
+        let status = response.status();
+        if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            let seconds = response.headers().get(reqwest::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.parse::<u64>().ok())
+                .filter(|&s| s > 0)
+                .unwrap_or(300);
+            let now = Instant::now();
+            store.resume_at = Some(now.checked_add(Duration::from_secs(seconds))
+                .unwrap_or(now + Duration::from_secs(300)));
+            eprintln!("Steam: limite da loja atingido (HTTP 429). Identificação de apps pausada.");
+            return Ok(HashMap::new());
+        }
+        let body = response
+            .text()
+            .await
+            .map_err(|e| AppError::Http(e.without_url()))?;
+        if !status.is_success() {
+            return Err(AppError::Api(format!(
+                "a loja Steam respondeu com erro HTTP {}",
+                status.as_u16()
+            )));
+        }
+        let json = parse(&body)?;
+        let mut types = HashMap::new();
+        {
+            let item = &json[game.appid.to_string()];
+            if item.get("success").and_then(Value::as_bool) == Some(true) {
+                if let Some(title) = opt_str(&item["data"], "name") {
+                    store.titles.insert(game.appid, title);
+                }
+                if let Some(kind) = item["data"].get("type").and_then(Value::as_str) {
+                    types.insert(game.appid, kind.to_string());
+                }
+            }
+        }
+        Ok(types)
+    }
+
+    /// Jogos disponíveis pela Steam Families. A família é opcional: contas sem
+    /// grupo retornam uma lista vazia sem transformar a sincronização em erro.
+    #[cfg(test)]
+    pub async fn family_games(
+        &self,
+        steam_id: &str,
+        group_id: &str,
+    ) -> AppResult<Vec<OwnedGame>> {
+        Ok(self
+            .family_library(steam_id, group_id, false)
+            .await?
+            .into_iter()
+            .map(|entry| entry.game)
+            .collect())
+    }
+
+    pub async fn family_group_for_user(&self, steam_id: &str) -> AppResult<Option<String>> {
+        let Some(token) = self.family_token.as_deref() else {
+            return Ok(None);
+        };
+        let (status, body) = self
+            .get_with_auth(
+                "/IFamilyGroupsService/GetFamilyGroupForUser/v1",
+                &[("steamid", steam_id)],
+                ("access_token", token),
+            )
+            .await?;
+        ensure_ok(status, &body)?;
+        let json = parse(&body)?;
+        let id = get_str(&json["response"], "family_groupid");
+        Ok((!id.is_empty() && id != "0").then_some(id))
+    }
+
+    pub async fn family_library(
+        &self,
+        steam_id: &str,
+        group_id: &str,
+        include_own: bool,
+    ) -> AppResult<Vec<FamilyApp>> {
+        let include = if include_own { "1" } else { "0" };
+        let params = [
+            ("family_groupid", group_id),
+            ("include_own", include),
+            ("include_excluded", "0"),
+            ("include_free", "0"),
+            ("include_non_games", "0"),
+            ("steamid", steam_id),
+        ];
+        let (status, body) = if let Some(token) = self.family_token.as_deref() {
+            self.get_with_auth(
+                "/IFamilyGroupsService/GetSharedLibraryApps/v1",
+                &params,
+                ("access_token", token),
+            )
+            .await?
+        } else {
+            self.get("/IFamilyGroupsService/GetSharedLibraryApps/v1", &params)
+                .await?
+        };
+        ensure_ok(status, &body)?;
+        let json = parse(&body)?;
+        let Some(games) = json["response"].get("apps").and_then(Value::as_array) else {
+            return Ok(vec![]);
+        };
+        Ok(games
+            .iter()
+            .filter_map(|g| {
+                let owner_steamids = g
+                    .get("owner_steamids")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| {
+                                v.as_str()
+                                    .map(str::to_string)
+                                    .or_else(|| v.as_u64().map(|n| n.to_string()))
+                            })
+                            .filter(|s| !s.is_empty())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                Some(FamilyApp {
+                    game: OwnedGame {
+                        appid: get_u32(g, "appid")?,
+                        name: get_str(g, "name"),
+                        playtime_minutes: get_u32(g, "playtime_forever").unwrap_or(0),
+                        last_played: get_i64(g, "rtime_last_played").filter(|t| *t > 0),
+                    },
+                    owner_steamids,
                 })
             })
             .collect())
@@ -268,6 +494,39 @@ impl SteamApi {
         })
     }
 
+    pub async fn player_summaries(
+        &self,
+        steam_ids: &[String],
+    ) -> AppResult<HashMap<String, PlayerSummary>> {
+        let mut out = HashMap::new();
+        for chunk in steam_ids.chunks(100) {
+            if chunk.is_empty() {
+                continue;
+            }
+            let joined = chunk.join(",");
+            let (status, body) = self
+                .get("/ISteamUser/GetPlayerSummaries/v2", &[("steamids", &joined)])
+                .await?;
+            ensure_ok(status, &body)?;
+            let json = parse(&body)?;
+            if let Some(players) = json["response"]["players"].as_array() {
+                for player in players {
+                    let id = get_str(player, "steamid");
+                    if !id.is_empty() {
+                        out.insert(
+                            id,
+                            PlayerSummary {
+                                name: get_str(player, "personaname"),
+                                avatar_url: get_str(player, "avatarfull"),
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// Espera o intervalo mínimo desde o início da requisição anterior (4 por segundo).
     async fn throttle(&self) {
         let mut last = self.last_request.lock().await;
@@ -282,12 +541,21 @@ impl SteamApi {
 
     /// GET com a chave acrescentada à query. Erros de rede não levam a URL (ela tem a chave).
     async fn get(&self, path: &str, params: &[(&str, &str)]) -> AppResult<(reqwest::StatusCode, String)> {
+        self.get_with_auth(path, params, ("key", &self.key)).await
+    }
+
+    async fn get_with_auth(
+        &self,
+        path: &str,
+        params: &[(&str, &str)],
+        auth: (&str, &str),
+    ) -> AppResult<(reqwest::StatusCode, String)> {
         self.throttle().await;
         let mut url = reqwest::Url::parse(&format!("{}{}", self.base_url, path))
             .map_err(|_| AppError::Api("endereço da Steam inválido".into()))?;
         {
             let mut query = url.query_pairs_mut();
-            query.append_pair("key", &self.key);
+            query.append_pair(auth.0, auth.1);
             for (name, value) in params {
                 query.append_pair(name, value);
             }
@@ -354,8 +622,16 @@ fn opt_str(v: &Value, key: &str) -> Option<String> {
 }
 
 fn get_u32(v: &Value, key: &str) -> Option<u32> {
-    v.get(key)?.as_u64().and_then(|n| u32::try_from(n).ok())
+    v.get(key)
+        .and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok()))
+        .and_then(|n| u32::try_from(n).ok())
 }
+
+fn get_i64(v: &Value, key: &str) -> Option<i64> {
+    v.get(key)
+        .and_then(|v| v.as_i64().or_else(|| v.as_str()?.parse().ok()))
+}
+
 
 /// `percent` vem como número ou como texto ("45.2").
 fn percent_value(v: &Value) -> Option<f64> {
@@ -620,6 +896,31 @@ fn unescape_xml(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn store_429_pauses_owned_and_family_without_removing_unknown_games() {
+        let server = httpmock::MockServer::start_async().await;
+        let limited = server.mock_async(|when, then| {
+            when.path("/api/appdetails");
+            then.status(429).header("Retry-After", "120");
+        }).await;
+        let api = SteamApi::new_with_store(&server.base_url(), &server.base_url(), "test".into());
+        let mut games: Vec<_> = (1..=3).map(|appid| OwnedGame {
+            appid, name: appid.to_string(), playtime_minutes: 0, last_played: None,
+        }).collect();
+        let mut family = games.split_off(2);
+        assert!(api.filter_games(&mut games).await.is_empty());
+        assert!(api.filter_games(&mut family).await.is_empty());
+        assert_eq!((games.len(), family.len()), (2, 1));
+        limited.assert_calls_async(1).await;
+        let mut state = api.store.lock().await;
+        let remaining = state.resume_at.unwrap().saturating_duration_since(tokio::time::Instant::now());
+        assert!(remaining > Duration::from_secs(110) && remaining <= Duration::from_secs(120));
+        state.resume_at = Some(tokio::time::Instant::now());
+        drop(state);
+        api.filter_games(&mut family).await;
+        limited.assert_calls_async(2).await;
+    }
+
     use super::*;
     use httpmock::prelude::*;
     use std::time::{Duration, Instant};
@@ -659,6 +960,81 @@ mod tests {
         assert_eq!(games[0].playtime_minutes, 120);
         assert_eq!(games[0].last_played, Some(1700000000));
         assert_eq!(games[1].last_played, None);
+    }
+
+    #[tokio::test]
+    async fn family_games_reads_shared_library_apps() {
+        let server = MockServer::start_async().await;
+        server
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/IFamilyGroupsService/GetSharedLibraryApps/v1")
+                    .query_param("key", KEY)
+                    .query_param("family_groupid", "12345")
+                    .query_param("include_own", "0")
+                    .query_param("steamid", "76561198000000000");
+                then.status(200)
+                    .header("content-type", "application/json")
+                    .body(r#"{"response":{"apps":[
+                        {"appid":570,"name":"Dota 2","playtime_forever":120,"rtime_last_played":1700000000}
+                    ]}}"#);
+            })
+            .await;
+
+        let games = api(&server)
+            .family_games("76561198000000000", "12345")
+            .await
+            .unwrap();
+
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].appid, 570);
+        assert_eq!(games[0].name, "Dota 2");
+        assert_eq!(games[0].playtime_minutes, 120);
+        assert_eq!(games[0].last_played, Some(1700000000));
+    }
+
+    #[tokio::test]
+    async fn filter_games_removes_software_and_keeps_games() {
+        let server = MockServer::start_async().await;
+        for (appid, kind) in [(1, "game"), (2, "software")] {
+            server
+                .mock_async(|when, then| {
+                    when.method(GET)
+                        .path("/api/appdetails")
+                        .query_param("appids", appid.to_string());
+                    then.status(200)
+                        .header("content-type", "application/json")
+                        .body(format!(
+                            r#"{{"{appid}":{{"success":true,"data":{{"type":"{kind}"}}}}}}"#
+                        ));
+                })
+                .await;
+        }
+        let api = SteamApi::new_with_store(
+            &server.base_url(),
+            &server.base_url(),
+            KEY.to_string(),
+        );
+        let mut games = vec![
+            OwnedGame {
+                appid: 1,
+                name: "Jogo".into(),
+                playtime_minutes: 0,
+                last_played: None,
+            },
+            OwnedGame {
+                appid: 2,
+                name: "Ferramenta".into(),
+                playtime_minutes: 0,
+                last_played: None,
+            },
+        ];
+
+        let removed = api.filter_games(&mut games).await;
+
+        assert_eq!(removed, HashSet::from([2]));
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].appid, 1);
     }
 
     #[tokio::test]

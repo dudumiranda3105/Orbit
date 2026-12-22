@@ -1,4 +1,4 @@
-import { GameController, FolderSimple } from "@phosphor-icons/react";
+import { GameController, FolderSimple } from "./OrbitActionIcons";
 import { siSteam, siEpicgames, siGogdotcom } from "simple-icons";
 import type { SourceKind } from "../lib/api";
 
@@ -25,7 +25,12 @@ export function SourceIcon({
       />
     );
   }
-  const icon = { steam: siSteam, epic: siEpicgames, gog: siGogdotcom }[kind];
+  const icon = {
+    steam: siSteam,
+    steam_family: siSteam,
+    epic: siEpicgames,
+    gog: siGogdotcom,
+  }[kind];
   return (
     <svg
       width={size}

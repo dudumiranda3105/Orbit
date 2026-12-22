@@ -19,6 +19,7 @@ import type {
   Folder,
   Settings as SettingsData,
   SyncProgress,
+  SteamSyncResult,
 } from "../lib/api";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -45,6 +46,12 @@ const defaultSettings: SettingsData = {
   autostart: true,
   steamId: "76561198000000001",
 };
+
+it("avisa quando a varredura da Steam é enfileirada pela trava", async () => {
+  setup({ syncResult: { status: "queued", retry_at: 1_900_000_000 } });
+  fireEvent.click(screen.getByRole("button", { name: "Sincronizar agora" }));
+  expect(await screen.findByText(/varredura completa na fila/i)).toBeTruthy();
+});
 
 const defaultAccounts: AccountStatus[] = [
   {
@@ -89,6 +96,7 @@ function setup(opts?: {
   settings?: Partial<SettingsData>;
   accounts?: AccountStatus[];
   folders?: Folder[];
+  syncResult?: SteamSyncResult;
 }) {
   let syncCb: ((e: { payload: SyncProgress }) => void) | null = null;
   vi.mocked(listen).mockImplementation(async (_name, cb) => {
@@ -99,6 +107,7 @@ function setup(opts?: {
   const accounts = opts?.accounts ?? defaultAccounts;
   const folders = opts?.folders ?? defaultFolders;
   vi.mocked(invoke).mockImplementation(async (cmd) => {
+    if (cmd === "sync_now") return opts?.syncResult;
     if (cmd === "unlink_steam_account") Object.assign(s, {steamId: null, steamLocked: false});
     if (cmd === "get_settings") return {...s};
     if (cmd === "account_status") return accounts;
@@ -330,6 +339,34 @@ it("desvincula a conta após confirmação e permite escolher outra", async () =
     await screen.findByLabelText("Perfil Steam");
     expect(invoke).toHaveBeenCalledWith("unlink_steam_account");
   } finally {confirm.mockRestore()}
+});
+
+it("controla Rich Presence do Discord (toggle, modo e Application ID)", async () => {
+  setup();
+  await screen.findByRole("heading", { name: "Discord" });
+
+  fireEvent.click(screen.getByRole("switch", { name: "Ativar Rich Presence" }));
+  await waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith("set_settings", {
+      patch: { discordRpc: false },
+    }),
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Só fora da Steam" }));
+  await waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith("set_settings", {
+      patch: { discordRpcMode: "non_steam" },
+    }),
+  );
+
+  const appInput = screen.getByLabelText("Application ID do Discord");
+  fireEvent.change(appInput, { target: { value: "123456789012345678" } });
+  fireEvent.click(screen.getByRole("button", { name: "Salvar" }));
+  await waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith("set_settings", {
+      patch: { discordAppId: "123456789012345678" },
+    }),
+  );
 });
 
 it("oculta a configuração inicial fora do desenvolvimento", async () => {

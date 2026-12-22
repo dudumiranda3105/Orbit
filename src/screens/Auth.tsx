@@ -14,7 +14,7 @@ import {
   UploadSimple,
   User,
   WarningCircle,
-} from "@phosphor-icons/react";
+} from "../components/OrbitActionIcons";
 import logo from "../assets/logo.png";
 import {
   detectSteam,
@@ -713,7 +713,7 @@ export function Auth({ onDone }: { onDone?: () => void }) {
                   <Key size={16} />
                   {showSteamKey
                     ? "Ocultar chave da Steam Web API"
-                    : "Opcional: chave da Steam Web API (para jogos não instalados)"}
+                    : "Chave da Steam Web API (necessária para jogos não instalados)"}
                 </button>
                 {showSteamKey && (
                   <div className="field" style={{ marginTop: 10 }}>

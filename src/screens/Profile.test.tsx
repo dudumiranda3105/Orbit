@@ -91,7 +91,8 @@ function setup(opts: SetupOptions = {}) {
     avatar: null,
     banner: null,
     bio: "Sou o iSoft, gamer de PC.",
-    accounts: ["steam", "gog"],
+    accounts: ["steam", "steam_family", "gog", "folder"],
+    accountNames: { steam: "Jogador 7" },
     counts: {
       games: 50,
       finished: 23,
@@ -209,7 +210,10 @@ it("exibe o novo topo, números, régua em Jogando agora, coroa no 1º favorito,
 
   await screen.findByRole("heading", { name: "iSoft" });
   expect(screen.queryByText(/Nível/i)).toBeNull();
-  expect(screen.getByText("Steam conectada")).toBeTruthy();
+  expect(screen.queryByText("Steam conectada")).toBeNull();
+  const steam = screen.getByRole("img", { name: "Steam · Jogador 7" });
+  expect(steam.getAttribute("data-tooltip")).toBe("Jogador 7");
+  expect(steam.parentElement?.children).toHaveLength(2);
   expect(screen.getByRole("button", { name: "Sair da conta" })).toBeTruthy();
 
   // Números grandes sem caixinhas e zero com classe .zero
@@ -227,7 +231,7 @@ it("exibe o novo topo, números, régua em Jogando agora, coroa no 1º favorito,
   expect(screen.getByText("Jogando agora")).toBeTruthy();
   expect(screen.getByLabelText("26 de 44 conquistas")).toBeTruthy();
   expect(screen.getByText("26 de 44 conquistas")).toBeTruthy();
-  const playBtn = screen.getByRole("button", { name: /Jogar/i });
+  const playBtn = screen.getByRole("button", { name: "Jogar" });
   fireEvent.click(playBtn);
   await waitFor(() =>
     expect(invoke).toHaveBeenCalledWith("launch_game", { id: 10 }),
@@ -258,9 +262,8 @@ it("exibe o novo topo, números, régua em Jogando agora, coroa no 1º favorito,
   expect(screen.getByText("Conquistas mais raras")).toBeTruthy();
   expect(screen.getByText("Conquistas por origem")).toBeTruthy();
 
-  // Aba Jogos
-  fireEvent.click(screen.getByRole("tab", { name: "Jogos" }));
-  await screen.findByText("BioShock Infinite");
+  // Aba Jogos foi removida (já existe a Biblioteca)
+  expect(screen.queryByRole("tab", { name: "Jogos" })).toBeNull();
 
   // Aba Conquistas
   fireEvent.click(screen.getByRole("tab", { name: "Conquistas" }));
@@ -390,8 +393,8 @@ it("edita perfil e salva updateProfile e setSetup", async () => {
   fireEvent.click(screen.getByRole("button", { name: /Adicionar item/ }));
   const itemNames = screen.getAllByPlaceholderText("Nome do componente");
   fireEvent.change(itemNames[1], { target: { value: "RX 6600" } });
-  const itemKinds = screen.getAllByPlaceholderText("Tipo (ex.: Processador)");
-  fireEvent.change(itemKinds[1], { target: { value: "Placa de vídeo" } });
+  fireEvent.click(screen.getByRole("button", { name: "Ícone do item 2" }));
+  fireEvent.click(screen.getByRole("option", { name: "Placa de vídeo" }));
 
   fireEvent.click(screen.getByRole("button", { name: "Salvar alterações" }));
 
@@ -407,7 +410,7 @@ it("edita perfil e salva updateProfile e setSetup", async () => {
     expect(invoke).toHaveBeenCalledWith("set_setup", {
       items: [
         { icon: "cpu", name: "AMD Ryzen 5 5600", kind: "Processador" },
-        { icon: "cpu", name: "RX 6600", kind: "Placa de vídeo" },
+        { icon: "graphics-card", name: "RX 6600", kind: "Placa de vídeo" },
       ],
     }),
   );

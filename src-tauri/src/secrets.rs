@@ -8,6 +8,8 @@ const SERVICE: &str = "orbit";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SecretKey {
     SteamApiKey,
+    SteamFamilyToken,
+    SteamFamilyRefreshToken,
     SteamGridDbKey,
 }
 
@@ -15,6 +17,8 @@ impl SecretKey {
     fn user_name(self) -> &'static str {
         match self {
             Self::SteamApiKey => "steam_api_key",
+            Self::SteamFamilyToken => "steam_family_token",
+            Self::SteamFamilyRefreshToken => "steam_family_refresh_token",
             Self::SteamGridDbKey => "steamgriddb_api_key",
         }
     }

@@ -85,7 +85,7 @@ pub fn scan_achievement_folder(db: &Db, root: &Path, baseline: bool) -> AppResul
                 UnlockOutcome::New
             ) {
                 let achievement_id = db.conn().query_row(
-                    "SELECT id FROM achievements WHERE game_id=? AND api_name=?",
+                    "SELECT id FROM achievements WHERE game_id=? AND api_name COLLATE NOCASE=?",
                     params![game_id, a.api_name],
                     |r| r.get(0),
                 )?;

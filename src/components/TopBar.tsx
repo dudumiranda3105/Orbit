@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { MagnifyingGlass, GearSix } from "@phosphor-icons/react";
+import { MagnifyingGlass } from "./OrbitActionIcons";
 import { home, listGames } from "../lib/api";
 import { getStoredSession } from "../lib/supabase";
 import { formatCount } from "../lib/format";
 import { background } from "../lib/media";
+import { OrbitNavIcon } from "./OrbitNavIcon";
 import { WindowControls } from "./WindowControls";
 import logo from "../assets/logo.png";
 const norm = (s: string) =>
@@ -29,6 +30,7 @@ export function TopBar() {
     data?.card.name && data.card.name !== "Jogador"
       ? data.card.name
       : cloudName || data?.card.name || "Jogador";
+  const avatar = data?.card.avatar;
   const { data: games = [], error } = useQuery({
     queryKey: ["search"],
     queryFn: () =>
@@ -64,8 +66,9 @@ export function TopBar() {
       <Link to="/">
         <img className="logo" src={logo} alt="Orbit" />
       </Link>
-      <nav>
+      <nav className="orbit-nav">
         <NavLink to="/" end className={link}>
+          <OrbitNavIcon name="home" />
           Home
         </NavLink>
         <NavLink
@@ -74,9 +77,11 @@ export function TopBar() {
             isActive || pathname.startsWith("/jogo/") ? "on" : ""
           }
         >
+          <OrbitNavIcon name="library" />
           Biblioteca
         </NavLink>
         <NavLink to="/conquistas" className={link}>
+          <OrbitNavIcon name="achievements" />
           Conquistas
         </NavLink>
       </nav>
@@ -132,9 +137,12 @@ export function TopBar() {
           </div>
         )}
       </div>
-      <Link className="me" to="/perfil">
-        <div className="av" style={background(data?.card.avatar)}>
-          {!data?.card.avatar && displayName[0]}
+      <Link className="me" to="/perfil" aria-label={`Perfil de ${displayName}`}>
+        <div
+          className={`av orbit-profile-avatar${avatar ? " orbit-profile-avatar--photo" : ""}`}
+          style={background(avatar)}
+        >
+          <OrbitNavIcon name="profile" />
         </div>
         <div>
           <b>{displayName}</b>
@@ -142,7 +150,8 @@ export function TopBar() {
         </div>
       </Link>
       <Link className="gear" aria-label="Configurações" to="/configuracoes">
-        <GearSix size={24} />
+        <OrbitNavIcon name="settings" />
+        <span className="gear-tooltip" aria-hidden="true">Configurações</span>
       </Link>
       <WindowControls />
     </header>

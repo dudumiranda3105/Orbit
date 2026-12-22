@@ -13,7 +13,8 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { listen } from "@tauri-apps/api/event";
-import { isTauri } from "@tauri-apps/api/core";
+import { isTauri, invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import * as api from "./lib/api";
 import { applyAccentVars, DEFAULT_ACCENT } from "./lib/accent";
 import {
@@ -21,9 +22,12 @@ import {
   refreshBackoffSeconds,
   getAuthMode,
   getStoredSession,
+  syncOrbitAvatarToDiscord,
   type AuthMode,
 } from "./lib/supabase";
 import { TopBar } from "./components/TopBar";
+import { Footer } from "./components/Footer";
+import { OrbitSplash, type WindowTransitionPhase } from "./components/OrbitSplash";
 import { Home } from "./screens/Home";
 import { Library } from "./screens/Library";
 import { GameDetail } from "./screens/GameDetail";
@@ -82,12 +86,73 @@ function ThemeProvider({ children }: { children: ReactNode }) {
   }, [data, isPending, ready, refetch]);
   return ready ? children : null;
 }
+function prefersReducedMotion() {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
 function Shell() {
   const { pathname } = useLocation();
   const client = useQueryClient();
   const [authMode, setAuthMode] = useState<AuthMode>(() => getAuthMode());
   const [syncBar, setSyncBar] = useState<api.SyncProgress | null>(null);
   const [cloudError, setCloudError] = useState("");
+  const [windowPhase, setWindowPhase] = useState<WindowTransitionPhase>(() =>
+    isTauri() && !prefersReducedMotion() ? "enter" : "idle",
+  );
+  useEffect(() => {
+    if (!isTauri()) return;
+    let enterTimer: ReturnType<typeof setTimeout> | undefined;
+    let exitTimer: ReturnType<typeof setTimeout> | undefined;
+    let closing = false;
+    const playEnter = () => {
+      if (prefersReducedMotion()) {
+        setWindowPhase("idle");
+        return;
+      }
+      clearTimeout(enterTimer);
+      clearTimeout(exitTimer);
+      closing = false;
+      setWindowPhase("idle");
+      requestAnimationFrame(() => {
+        setWindowPhase("enter");
+        enterTimer = setTimeout(() => setWindowPhase("idle"), 1400);
+      });
+    };
+    if (!prefersReducedMotion()) {
+      enterTimer = setTimeout(() => setWindowPhase("idle"), 1400);
+    }
+    const onRequestClose = () => {
+      if (closing) return;
+      if (prefersReducedMotion()) {
+        void getCurrentWindow().close();
+        return;
+      }
+      closing = true;
+      clearTimeout(enterTimer);
+      clearTimeout(exitTimer);
+      setWindowPhase("exit");
+      exitTimer = setTimeout(() => {
+        void getCurrentWindow()
+          .close()
+          .finally(() => {
+            closing = false;
+            setWindowPhase("idle");
+          });
+      }, 920);
+    };
+    const revealUnlisten = listen("orbit-reveal", playEnter);
+    window.addEventListener("orbit-request-close", onRequestClose);
+    return () => {
+      clearTimeout(enterTimer);
+      clearTimeout(exitTimer);
+      window.removeEventListener("orbit-request-close", onRequestClose);
+      void revealUnlisten.then((off) => off());
+    };
+  }, []);
   useEffect(() => {
     const onErr = (e: Event) =>
       setCloudError(String((e as CustomEvent<string>).detail || ""));
@@ -130,8 +195,16 @@ function Shell() {
     };
   }, []);
   useEffect(() => {
-    const sync = () => setAuthMode(getAuthMode());
-    const refresh = () => void client.invalidateQueries();
+    const sync = () => {
+      const next = getAuthMode();
+      setAuthMode(next);
+      if (next === "authenticated") void syncOrbitAvatarToDiscord();
+    };
+    const refresh = () => {
+      void client.invalidateQueries();
+      if (getAuthMode() === "authenticated") void syncOrbitAvatarToDiscord();
+    };
+    if (authMode === "authenticated") void syncOrbitAvatarToDiscord();
     window.addEventListener("orbit-auth", sync);
     window.addEventListener("orbit-profile-updated", refresh);
     return () => {
@@ -140,6 +213,10 @@ function Shell() {
     };
   }, [client]);
   const onAuth = pathname === "/entrar" || authMode === "unauthenticated";
+  useEffect(() => {
+    if (!isTauri()) return;
+    void invoke("set_discord_screen", { path: pathname }).catch(() => {});
+  }, [pathname]);
   useLayoutEffect(() => {
     document.body.classList.toggle(
       "over",
@@ -189,14 +266,24 @@ function Shell() {
       <span>{cloudError}</span>
     </div>
   ) : null;
+  const winClass =
+    "app-window" +
+    (windowPhase === "enter"
+      ? " win-entering"
+      : windowPhase === "exit"
+        ? " win-exiting"
+        : "");
   if (onAuth) {
     return (
-      <div className="app-window">
-        {cloudBanner}
-        <div className="page-enter" key="auth">
-          <Auth />
+      <>
+        <div className={winClass}>
+          {cloudBanner}
+          <div className="page-enter" key="auth">
+            <Auth />
+          </div>
         </div>
-      </div>
+        <OrbitSplash phase={windowPhase} />
+      </>
     );
   }
   const syncPct =
@@ -204,35 +291,39 @@ function Shell() {
       ? Math.min(100, Math.round((syncBar.done / syncBar.total) * 100))
       : undefined;
   return (
-    <div className="app-window">
-      <TopBar />
-      {cloudBanner}
-      {syncBar && syncBar.phase !== "idle" && (
-        <div className="global-sync" role="status">
-          <span>{SYNC_TEXT[syncBar.phase]}</span>
-          <div className="sync-track">
-            <b
-              className={syncPct === undefined ? "indeterminate" : ""}
-              style={
-                syncPct !== undefined ? { width: syncPct + "%" } : undefined
-              }
-            />
+    <>
+      <div className={winClass}>
+        <TopBar />
+        {cloudBanner}
+        {syncBar && syncBar.phase !== "idle" && (
+          <div className="global-sync" role="status">
+            <span>{SYNC_TEXT[syncBar.phase]}</span>
+            <div className="sync-track">
+              <b
+                className={syncPct === undefined ? "indeterminate" : ""}
+                style={
+                  syncPct !== undefined ? { width: syncPct + "%" } : undefined
+                }
+              />
+            </div>
           </div>
+        )}
+        <div className="page-enter" key={pathname}>
+          <Routes>
+            <Route path="/" element={<Home />} />
+            <Route path="/biblioteca" element={<Library />} />
+            <Route path="/jogo/:id" element={<GameDetail />} />
+            <Route path="/conquistas" element={<Achievements />} />
+            <Route path="/perfil" element={<Profile />} />
+            <Route path="/configuracoes" element={<Settings />} />
+            <Route path="/entrar" element={<Auth />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
         </div>
-      )}
-      <div className="page-enter" key={pathname}>
-        <Routes>
-          <Route path="/" element={<Home />} />
-          <Route path="/biblioteca" element={<Library />} />
-          <Route path="/jogo/:id" element={<GameDetail />} />
-          <Route path="/conquistas" element={<Achievements />} />
-          <Route path="/perfil" element={<Profile />} />
-          <Route path="/configuracoes" element={<Settings />} />
-          <Route path="/entrar" element={<Auth />} />
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
+        <Footer />
       </div>
-    </div>
+      <OrbitSplash phase={windowPhase} />
+    </>
   );
 }
 export default function App() {

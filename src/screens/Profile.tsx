@@ -19,7 +19,7 @@ import {
   Plus,
   SignOut,
   Trophy,
-} from "@phosphor-icons/react";
+} from "../components/OrbitActionIcons";
 import { signOut } from "../lib/supabase";
 import {
   getGame,
@@ -55,11 +55,10 @@ import { AchievementTimelineList } from "./Achievements";
 import { EditProfileDialog } from "./EditProfileDialog";
 import "./Profile.css";
 
-type ProfileTab = "perfil" | "jogos" | "conquistas" | "estatisticas" | "atividade";
+type ProfileTab = "perfil" | "conquistas" | "estatisticas" | "atividade";
 
 const tabItems: { id: ProfileTab; label: string }[] = [
   { id: "perfil", label: "Perfil" },
-  { id: "jogos", label: "Jogos" },
   { id: "conquistas", label: "Conquistas" },
   { id: "estatisticas", label: "Estatísticas" },
   { id: "atividade", label: "Atividade" },
@@ -153,7 +152,7 @@ export function Profile() {
         includeHidden: false,
         sort: "recent",
       })) ?? [],
-    enabled: tab === "perfil" || tab === "jogos" || editing,
+    enabled: tab === "perfil" || editing,
   });
 
   const { data: timeline = [] } = useQuery({
@@ -255,11 +254,8 @@ export function Profile() {
     lastSpace > 0 ? hoursFormatted.slice(0, lastSpace) : hoursFormatted;
   const hoursUnit = lastSpace > 0 ? hoursFormatted.slice(lastSpace + 1) : "";
 
-  const hasSteam = p.accounts.includes("steam");
-  const primaryAccount: SourceKind | null = hasSteam
-    ? "steam"
-    : (p.accounts[0] ?? null);
-  const extraAccounts = p.accounts.filter((k) => k !== primaryAccount);
+  const networks = [...new Set(p.accounts.map((k) => k === "steam_family" ? "steam" : k))]
+    .filter((k) => k === "steam" || k === "epic" || k === "gog");
 
   const showAvatarImg = Boolean(p.avatar && brokenAvatar !== p.avatar);
   const showBannerImg = Boolean(p.banner && brokenBanner !== p.banner);
@@ -286,6 +282,25 @@ export function Profile() {
   const firstActivityMonth = p.activity90[0]
     ? formatMonthName(p.activity90[0].date)
     : "";
+  const activity90ActiveDays = p.activity90.filter(
+    (d) => d.level > 0 || d.minutes > 0 || d.unlocks > 0,
+  ).length;
+  const activity90Minutes = p.activity90.reduce((sum, d) => sum + d.minutes, 0);
+  const activity90Unlocks = p.activity90.reduce((sum, d) => sum + d.unlocks, 0);
+
+  const yearHoursFormatted = formatHours(p.year.minutes);
+  const yearHoursSpace = yearHoursFormatted.lastIndexOf(" ");
+  const yearHoursValue =
+    yearHoursSpace > 0
+      ? yearHoursFormatted.slice(0, yearHoursSpace)
+      : yearHoursFormatted;
+  const yearHoursUnit =
+    yearHoursSpace > 0 ? yearHoursFormatted.slice(yearHoursSpace + 1) : "";
+
+  const activePct =
+    activeGame && activeGame.total > 0
+      ? Math.round((activeGame.unlocked / activeGame.total) * 100)
+      : 0;
 
   const yearActiveDays =
     stats?.activityYear.filter((d) => d.level > 0).length ?? 0;
@@ -327,19 +342,19 @@ export function Profile() {
           <div className="prof-who">
             <h1>{p.name || "Jogador"}</h1>
 
-            {primaryAccount && (
+            {networks.length > 0 && (
               <div className="prof-line">
-                <SourceIcon kind={primaryAccount} size={18} />
-                <span>{sourceLabel(primaryAccount)} conectada</span>
-                {extraAccounts.map((kind) => (
-                  <span
-                    key={kind}
-                    className="prof-acc-extra"
-                    title={`${sourceLabel(kind)} conectada`}
-                  >
-                    <SourceIcon kind={kind} size={17} />
-                  </span>
-                ))}
+                {networks.map((kind) => {
+                  const name = p.accountNames?.[kind]?.trim();
+                  const label = sourceLabel(kind);
+                  return (
+                    <span key={kind} className="prof-network" tabIndex={0}
+                      role="img" aria-label={name ? `${label} · ${name}` : label}
+                      data-tooltip={name || label}>
+                      <span aria-hidden="true"><SourceIcon kind={kind} size={20} /></span>
+                    </span>
+                  );
+                })}
               </div>
             )}
 
@@ -496,10 +511,13 @@ export function Profile() {
                               />
                             ))}
                           </div>
-                          <p className="prof-ruler-label">
-                            {activeGame.unlocked} de {activeGame.total}{" "}
-                            conquistas
-                          </p>
+                          <div className="prof-ruler-meta">
+                            <p className="prof-ruler-label">
+                              {activeGame.unlocked} de {activeGame.total}{" "}
+                              conquistas
+                            </p>
+                            <span className="prof-ruler-pct">{activePct}%</span>
+                          </div>
                         </>
                       )}
                     </div>
@@ -555,6 +573,9 @@ export function Profile() {
                         ) : (
                           <div className="prof-fav-empty">{g.name}</div>
                         )}
+                        <span className="prof-fav-cap" aria-hidden="true">
+                          <b>{g.name}</b>
+                        </span>
                       </Link>
                     );
                   })}
@@ -692,7 +713,10 @@ export function Profile() {
                   <small>finalizados</small>
                 </div>
                 <div className={p.year.minutes === 0 ? "zero" : ""}>
-                  <div className="num">{formatHours(p.year.minutes)}</div>
+                  <div className="num">
+                    {yearHoursValue}
+                    {yearHoursUnit && <span>{yearHoursUnit}</span>}
+                  </div>
                   <small>jogadas</small>
                 </div>
               </div>
@@ -703,16 +727,43 @@ export function Profile() {
                 Mapa de atividade <small>últimos 90 dias</small>
               </h2>
               {hasActivity ? (
-                <>
+                <div className="prof-heat-card">
+                  <div className="prof-heat-stats">
+                    <div>
+                      <b>{formatCount(activity90ActiveDays)}</b>
+                      <span>
+                        {activity90ActiveDays === 1 ? "dia ativo" : "dias ativos"}
+                      </span>
+                    </div>
+                    <div>
+                      <b>{formatHours(activity90Minutes)}</b>
+                      <span>jogadas</span>
+                    </div>
+                    <div>
+                      <b>{formatCount(activity90Unlocks)}</b>
+                      <span>conquistas</span>
+                    </div>
+                  </div>
                   <Heatmap days={p.activity90} />
                   <div className="prof-heat-cap">
                     <span>{firstActivityMonth}</span>
+                    <span className="prof-heat-legend" aria-hidden="true">
+                      <span>Menos</span>
+                      <i data-level="0" />
+                      <i data-level="1" />
+                      <i data-level="2" />
+                      <i data-level="3" />
+                      <i data-level="4" />
+                      <span>Mais</span>
+                    </span>
                     <span>hoje</span>
                   </div>
-                </>
+                </div>
               ) : (
                 <div className="prof-empty-box">
-                  <GameController size={22} />
+                  <span className="prof-empty-ic">
+                    <GameController size={20} />
+                  </span>
                   <div>
                     <b>Sem atividade registrada ainda</b>
                     <span>
@@ -729,6 +780,7 @@ export function Profile() {
                 <div className="prof-where">
                   {whereGames.map((g) => {
                     const coverUrl = coverCandidates(g)[0];
+                    const isComplete = g.unlocked >= g.total;
                     const pct = Math.min(
                       100,
                       Math.max(0, (g.unlocked / g.total) * 100),
@@ -737,7 +789,9 @@ export function Profile() {
                       <Link
                         key={g.id}
                         to={"/jogo/" + g.id}
-                        className="prof-where-row"
+                        className={
+                          "prof-where-row" + (isComplete ? " complete" : "")
+                        }
                       >
                         {coverUrl ? (
                           <img
@@ -750,7 +804,7 @@ export function Profile() {
                             <GameController size={16} />
                           </div>
                         )}
-                        <div>
+                        <div className="prof-where-info">
                           <b>{g.name}</b>
                           <div className="prof-where-bar">
                             <i style={{ width: `${pct}%` }} />
@@ -773,7 +827,7 @@ export function Profile() {
             <section>
               <h2>Setup</h2>
               {p.setup.length > 0 ? (
-                <div>
+                <div className="prof-gear-card">
                   {p.setup.map((item, idx) => (
                     <div key={idx} className="prof-gear">
                       <span className="prof-gear-ic">
@@ -792,35 +846,22 @@ export function Profile() {
                   className="prof-empty-box"
                   onClick={() => setEditing(true)}
                 >
-                  <DesktopTower size={22} />
-                  <div>
+                  <span className="prof-empty-ic">
+                    <DesktopTower size={20} />
+                  </span>
+                  <div className="prof-empty-text">
                     <b>Mostre seu PC</b>
                     <span>
                       Processador, placa de vídeo, controle e o que mais quiser.
                     </span>
                   </div>
+                  <span className="prof-empty-plus" aria-hidden="true">
+                    <Plus size={16} weight="bold" />
+                  </span>
                 </button>
               )}
             </section>
           </aside>
-        </div>
-      )}
-
-      {tab === "jogos" && (
-        <div className="prof-tab-panel">
-          {games.length ? (
-            <div className="grid">
-              {games.map((g) => (
-                <Cover
-                  key={g.id}
-                  game={g}
-                  onChange={() => void client.invalidateQueries()}
-                />
-              ))}
-            </div>
-          ) : (
-            <p className="empty-list">Nenhum jogo na biblioteca ainda.</p>
-          )}
         </div>
       )}
 
