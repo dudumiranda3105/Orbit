@@ -27,7 +27,7 @@ export function LogWebhook() {
           versão do Orbit. Eles podem citar nomes de jogos e pastas.
         </span>
         {!data?.connected && (
-          <div className="field">
+          <div className="field" style={{ marginTop: 14 }}>
             <label htmlFor="log-webhook">Webhook do Discord</label>
             <div className="opt-actions">
               <input
@@ -37,7 +37,7 @@ export function LogWebhook() {
                 placeholder="https://discord.com/api/webhooks/..."
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
-                style={{ maxWidth: 360 }}
+                style={{ width: 360, maxWidth: "100%" }}
               />
               <button
                 type="button"
