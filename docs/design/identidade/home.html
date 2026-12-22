@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="pt-BR"><head><meta charset="utf-8"><title>Orbit A · Órbita</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Onest:wght@400;500;600&display=swap" rel="stylesheet">
+<script src="https://unpkg.com/@phosphor-icons/web@2.1.1"></script>
+<style>
+:root{--bg:#0c0c0e;--s1:#141417;--s2:#1c1c20;--line:#26262c;--tx:#f3f2ef;--mut:#a09fa6;--dim:#5d5c64;--ac:#7b5cd6;--ac-tx:#ab96f2}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{background:var(--bg);color:var(--tx);font-family:Onest,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+.btn,.num,h1,h2,h3,nav{font-family:"Space Grotesk",sans-serif}
+
+header{position:absolute;inset:0 0 auto 0;height:64px;display:flex;align-items:center;gap:28px;padding:0 40px;z-index:20}
+header::before{content:"";position:absolute;inset:0 0 -40px 0;background:linear-gradient(#0c0c0ecc,transparent);pointer-events:none;z-index:-1}
+header img{height:26px}
+nav{display:flex;gap:22px;font-size:14px;font-weight:500}
+nav a{color:#ffffffa8}nav a.on{color:#fff}
+.sp{flex:1}
+.search{display:flex;align-items:center;gap:8px;width:240px;height:36px;padding:0 12px;border-radius:10px;background:#ffffff14;color:#ffffffb0;font-size:13px}
+.search kbd{margin-left:auto;font:500 11px "Space Grotesk";color:#ffffff80}
+.me{display:flex;align-items:center;gap:10px}
+.me img{width:32px;height:32px;border-radius:50%;object-fit:cover}
+.me b{display:block;font:600 13px "Space Grotesk"}.me small{color:#ffffff90;font-size:11px}
+
+.hero{position:relative;height:620px;overflow:hidden}
+.hero>img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center 30%}
+.hero::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,#0c0c0ef0 0%,#0c0c0e99 38%,#0c0c0e40 60%,#0c0c0eb0 100%),linear-gradient(0deg,var(--bg) 0%,transparent 50%)}
+.hero .txt{position:absolute;left:40px;bottom:96px;z-index:2;max-width:460px}
+.hero .when{color:#ffffffb8;font-size:14px;margin-bottom:10px}
+.hero h1{font-size:60px;font-weight:700;letter-spacing:-.03em;line-height:1}
+.hero .row{display:flex;gap:10px;margin-top:26px}
+.btn{height:44px;padding:0 20px;border-radius:12px;display:inline-flex;align-items:center;gap:8px;font-weight:600;font-size:14px;border:0;cursor:pointer}
+.btn.pri{background:var(--ac);color:#fff}
+.btn.sec{background:#ffffff1c;color:#fff;box-shadow:inset 0 0 0 1px #ffffff26}
+.btn:active{transform:translateY(1px)}
+
+/* buraco negro: as conquistas desbloqueadas foram puxadas pra perto, as que faltam ainda orbitam longe */
+.orbit{position:absolute;right:20px;bottom:50px;width:560px;height:380px;z-index:2}
+.orbit canvas{position:absolute;inset:0;width:100%;height:100%}
+.orbit .core{position:absolute;left:50%;top:50%;transform:translate(-50%,-80%);text-align:center;pointer-events:none}
+.orbit .num{font-size:42px;font-weight:700;letter-spacing:-.04em;line-height:.9}
+.orbit .num span{color:#ffffff70;font-size:19px;font-weight:500}
+.legend{position:absolute;right:48px;bottom:44px;z-index:2;display:flex;gap:18px;font-size:12px;color:#ffffffb0}
+.legend i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;vertical-align:0}
+
+main{padding:0 40px 120px;margin-top:-40px;position:relative;z-index:3}
+h2{font-size:20px;font-weight:600;letter-spacing:-.01em;margin-bottom:16px;display:flex;align-items:baseline;gap:12px}
+h2 a{margin-left:auto;font:500 13px Onest;color:var(--mut)}
+.shelf{display:grid;grid-template-columns:repeat(7,1fr);gap:20px}
+.card img{width:100%;aspect-ratio:2/3;object-fit:cover;border-radius:10px;display:block;background:var(--s1)}
+.card h3{font-size:14px;font-weight:600;margin-top:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.meta{display:flex;align-items:center;gap:8px;margin-top:6px;color:var(--mut);font-size:12px}
+.meta svg{flex:none}
+.meta .full{color:var(--ac-tx)}
+
+.split{display:grid;grid-template-columns:1.2fr 1fr;gap:48px;margin-top:56px}
+@property --ang{syntax:"<angle>";inherits:false;initial-value:0deg}
+.closed{display:flex;gap:26px;padding-top:6px}
+.closed .c{width:112px}
+.closed .fr{position:relative;border-radius:13px;padding:3px;background:conic-gradient(from var(--ang),#e6dcff,#7b5cd6 30%,#7b5cd600 50%,#7b5cd600 62%,#7b5cd6 82%,#e6dcff)}
+.closed .fr::before{content:"";position:absolute;inset:-6px;border-radius:18px;background:inherit;filter:blur(12px);opacity:.55;z-index:0}
+.closed .fr img{position:relative;z-index:1;width:100%;aspect-ratio:2/3;object-fit:cover;border-radius:10px;display:block;box-shadow:0 0 0 2px var(--bg)}
+.closed b{display:block;font:600 13px "Space Grotesk";margin-top:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.closed small{display:block;color:var(--ac-tx);font-size:12px;margin-top:3px}
+@media (prefers-reduced-motion:no-preference){
+  .closed .fr,.toast .ic{animation:turn 16s linear infinite}
+  .closed .c:nth-child(2) .fr{animation-delay:-4s}.closed .c:nth-child(3) .fr{animation-delay:-8s}.closed .c:nth-child(4) .fr{animation-delay:-12s}
+  @keyframes turn{to{--ang:360deg}}
+}
+.list{display:flex;flex-direction:column}
+.it{display:flex;align-items:center;gap:14px;padding:12px 0;border-bottom:1px solid var(--line)}
+.it:last-child{border:0}
+.ico{width:40px;height:40px;border-radius:10px;background:var(--s2);flex:none;object-fit:cover}
+.it b{font:600 14px "Space Grotesk";display:block}.it small{color:var(--mut);font-size:12px}
+.it .r{margin-left:auto;text-align:right;font-size:12px;color:var(--mut);white-space:nowrap}
+.it .r .rare{color:var(--ac-tx)}
+
+.toast{position:fixed;right:28px;bottom:28px;width:384px;padding:16px;border-radius:18px;background:#121215f5;box-shadow:inset 0 0 0 1px #ffffff14,0 24px 60px #000b;z-index:30;backdrop-filter:blur(16px)}
+.toast .top{display:flex;gap:16px;align-items:center}
+.toast .ic{--ang:0deg;position:relative;width:62px;height:62px;flex:none;border-radius:16px;padding:3px;background:conic-gradient(from var(--ang),#e6dcff,#7b5cd6 30%,#7b5cd600 50%,#7b5cd600 62%,#7b5cd6 82%,#e6dcff)}
+.toast .ic::before{content:"";position:absolute;inset:-6px;border-radius:20px;background:inherit;filter:blur(12px);opacity:.6}
+.toast .ic img{position:relative;width:100%;height:100%;border-radius:13px;display:block;box-shadow:0 0 0 2px #121215}
+.toast .lbl{font-size:12px;color:var(--ac-tx)}
+.toast b{display:block;font:600 17px "Space Grotesk";letter-spacing:-.01em;margin:3px 0 2px}
+.toast small{color:var(--mut);font-size:12px}
+.toast .rar{margin-left:auto;align-self:flex-start;text-align:right}
+.toast .rar .num{font:600 18px "Space Grotesk";color:var(--tx);line-height:1}
+.toast .rar small{display:block;margin-top:3px}
+.toast .bar{display:flex;gap:2px;height:14px;align-items:flex-end;margin-top:14px}
+.toast .bar i{flex:1;height:50%;border-radius:1px;background:#ffffff1f}
+.toast .bar i.on{height:100%;background:var(--ac)}
+.toast .bar i.new{height:100%;background:#fff}
+.toast .cap{display:flex;justify-content:space-between;font-size:12px;color:var(--mut);margin-top:8px}
+@media (prefers-reduced-motion:no-preference){
+  .toast{animation:tin .6s cubic-bezier(.16,1,.3,1) .6s both}
+  @keyframes tin{from{opacity:0;transform:translateY(16px) scale(.98)}to{opacity:1;transform:none}}
+  .toast .bar i.new{animation:pulse 1.6s ease-in-out 1.2s 3}
+  @keyframes pulse{50%{opacity:.25}}
+}
+</style></head><body>
+
+<header>
+  <img src="../../../src/assets/logo.png" alt="Orbit">
+  <nav><a class="on">Home</a><a>Biblioteca</a><a>Conquistas</a></nav>
+  <div class="sp"></div>
+  <div class="search"><i class="ph ph-magnifying-glass"></i>Buscar jogo<kbd>Ctrl K</kbd></div>
+  <div class="me"><img src="https://cdn.cloudflare.steamstatic.com/steam/apps/526870/library_600x900.jpg" alt=""><div><b>iSoft</b><small>3.412 conquistas</small></div></div>
+</header>
+
+<section class="hero">
+  <img src="https://cdn.cloudflare.steamstatic.com/steam/apps/526870/library_hero.jpg" alt="">
+  <div class="txt">
+    <p class="when">Você jogou ontem, 230 h no total</p>
+    <h1>Satisfactory</h1>
+    <div class="row">
+      <button class="btn pri"><i class="ph-fill ph-play"></i>Jogar</button>
+      <button class="btn sec">Ver conquistas</button>
+    </div>
+  </div>
+  <div class="orbit" aria-label="26 de 44 conquistas">
+    <canvas id="hole"></canvas>
+    <div class="core"><div class="num">26<span>/44</span></div></div>
+  </div>
+  <div class="legend"><span><i style="background:var(--ac)"></i>26 puxadas</span><span><i style="background:#ffffff70"></i>18 ainda orbitando</span></div>
+</section>
+
+<main>
+  <h2>Continuar <a>Ver biblioteca</a></h2>
+  <div class="shelf" id="shelf"></div>
+
+  <div class="split">
+    <section>
+      <h2>Órbitas fechadas</h2>
+      <div class="closed" id="closed"></div>
+    </section>
+    <section>
+      <h2>Conquistas recentes <a>Ver todas</a></h2>
+      <div class="list" id="recent"></div>
+    </section>
+  </div>
+</main>
+
+<div class="toast" role="status">
+  <div class="top">
+    <div class="ic"><img src="https://cdn.cloudflare.steamstatic.com/steamcommunity/public/images/apps/526870/c98a1b66b5f5d222c7cd399b9f5b046914f94c2e.jpg" alt=""></div>
+    <div><p class="lbl">Conquista desbloqueada</p><b>Efficient pioneering</b><small>Satisfactory</small></div>
+    <div class="rar"><div class="num">9,7%</div><small>dos jogadores</small></div>
+  </div>
+  <div class="bar" id="tbar" aria-hidden="true"></div>
+  <div class="cap"><span>27 de 44 neste jogo</span><span>faltam 17</span></div>
+</div>
+
+<script>
+const AC='#7b5cd6', ACT='#ab96f2';
+const I='https://cdn.cloudflare.steamstatic.com/steamcommunity/public/images/apps/';
+const cover=id=>`https://cdn.cloudflare.steamstatic.com/steam/apps/${id}/library_600x900.jpg`;
+const games=[
+  {id:526870,n:'Satisfactory',h:230,u:26,t:44},
+  {id:367520,n:'Hollow Knight',h:92,u:57,t:63},
+  {id:7940,n:'Call of Duty 4',h:14,u:44,t:50},
+  {id:1145360,n:'Hades',h:61,u:41,t:49},
+  {id:292030,n:'The Witcher 3',h:118,u:70,t:78},
+  {id:374320,n:'Dark Souls III',h:164,u:43,t:43},
+  {id:620,n:'Portal 2',h:38,u:51,t:51},
+];
+
+// anel pequeno: elipse inclinada como o anel da logo, preenchida pelo progresso
+function ring(p,w=30,h=14,sw=2){
+  const full=p>=1, rx=w/2-2, ry=h/2-2;
+  const e=(extra)=>`<ellipse cx="${w/2}" cy="${h/2}" rx="${rx}" ry="${ry}" transform="rotate(-14 ${w/2} ${h/2})" fill="none" stroke-width="${sw}" ${extra}/>`;
+  return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-hidden="true">${e('stroke="#ffffff22"')}${e(`stroke="${full?ACT:'#d8d6d0'}" stroke-linecap="round" pathLength="100" stroke-dasharray="${p*100} 100"`)}</svg>`;
+}
+document.getElementById('shelf').innerHTML=games.map(g=>{
+  const p=g.u/g.t, full=p>=1;
+  return `<article class="card"><img src="${cover(g.id)}" alt="${g.n}"><h3>${g.n}</h3>
+    <div class="meta">${ring(p)}<span class="${full?'full':''}">${full?'Órbita fechada':g.u+'/'+g.t}</span><span>${g.h} h</span></div></article>`;
+}).join('');
+
+// órbitas fechadas: capa com o anel completo passando na frente
+const closed=[[374320,'Dark Souls III',43,164],[620,'Portal 2',51,38],[8870,'BioShock Infinite',80,45],[570940,'Dark Souls Remastered',41,80]];
+document.getElementById('closed').innerHTML=closed.map(([id,n,t,h])=>`<div class="c"><div class="fr"><img src="${cover(id)}" alt="${n}"></div><b>${n}</b><small>${t} de ${t}, ${h} h</small></div>`).join('');
+
+{let r='';for(let i=0;i<44;i++)r+=`<i class="${i<26?'on':i===26?'new':''}"></i>`;document.getElementById('tbar').innerHTML=r;}
+
+const recent=[
+  ['367520/bc53e3b71da8b6997a92ee2085f8029daa520d17','Masked','Hollow Knight','ontem','20,3% dos jogadores',true],
+  ['526870/15f8da9fc7d2f2f7df4735b728a245a31222d5fb','Mediocre pioneering','Satisfactory','ontem','45,2% dos jogadores',false],
+  ['292030/97246533609245ba270e7a8eb39a64d319ce5011','Something More','The Witcher 3','15 dez','24,6% dos jogadores',false],
+];
+document.getElementById('recent').innerHTML=recent.map(([ic,n,g,d,r,rare])=>`<div class="it"><img class="ico" src="${I}${ic}.jpg" alt=""><div><b>${n}</b><small>${g}</small></div><div class="r">${d}<br><span class="${rare?'rare':''}">${r}</span></div></div>`).join('');
+
+// buraco negro do jogo: 44 conquistas. As 26 desbloqueadas espiralam pra dentro e ficam girando perto do horizonte;
+// as 18 que faltam continuam numa órbita larga e lenta.
+(function(){
+  const cv=document.getElementById('hole'), ctx=cv.getContext('2d');
+  const W=560,H=380,cx=W/2,cy=H/2,R=66,k=.24,rot=-12*Math.PI/180,total=44,got=26;
+  const dpr=window.devicePixelRatio||1; cv.width=W*dpr; cv.height=H*dpr; ctx.scale(dpr,dpr);
+  const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const P=(r,a)=>{const x=r*Math.cos(a), y=r*Math.sin(a)*k; return [cx+x*Math.cos(rot)-y*Math.sin(rot), cy+x*Math.sin(rot)+y*Math.cos(rot)];};
+  const rnd=(s=>()=>(s=(s*16807)%2147483647)/2147483647)(7);
+  const dots=[];
+  for(let i=0;i<total;i++){
+    const on=i<got;
+    const end=on? R*(1.3+1.0*(i/got)) : R*(2.85+rnd()*.4);
+    dots.push({on,last:i===got-1,a:rnd()*Math.PI*2,start:R*(2.9+rnd()*.4),end,delay:on?i*55:0});
+  }
+  function disk(from,to){ // anéis do disco de acreção, só no arco pedido
+    for(let j=0;j<28;j++){
+      const r=R*(1.18+j*.05), al=(1-j/28)*.7;
+      ctx.beginPath(); ctx.ellipse(cx,cy,r,r*k,rot,from,to);
+      ctx.strokeStyle=j<4?`rgba(232,224,255,${al+.2})`:hexA(AC,al); ctx.lineWidth=j<4?1.6:2.2; ctx.stroke();
+    }
+  }
+  function hexA(h,a){const n=parseInt(h.slice(1),16);return `rgba(${n>>16},${n>>8&255},${n&255},${a})`;}
+  function dot(d,r){
+    const [x,y]=P(r,d.a);
+    ctx.beginPath(); ctx.arc(x,y,d.last?5.5:d.on?3.4:2.4,0,Math.PI*2);
+    ctx.fillStyle=d.last?'#fff':d.on?ACT:'rgba(255,255,255,.45)'; ctx.fill();
+    if(d.last){ctx.beginPath();ctx.arc(x,y,9,0,Math.PI*2);ctx.strokeStyle=hexA(AC,.8);ctx.lineWidth=1.5;ctx.stroke();}
+  }
+  const t0=performance.now();
+  function frame(now){
+    const t=(now-t0)/1000;
+    ctx.clearRect(0,0,W,H);
+    const g=ctx.createRadialGradient(cx,cy,R,cx,cy,W*.5); g.addColorStop(0,'rgba(6,6,8,.92)'); g.addColorStop(.55,'rgba(6,6,8,.6)'); g.addColorStop(1,'rgba(6,6,8,0)');
+    ctx.fillStyle=g; ctx.fillRect(0,0,W,H);
+    // órbita das que faltam
+    ctx.beginPath(); ctx.ellipse(cx,cy,R*3.05,R*3.05*k,rot,0,Math.PI*2); ctx.strokeStyle='rgba(255,255,255,.12)'; ctx.lineWidth=1; ctx.stroke();
+    const pos=dots.map(d=>{
+      const p=reduce?1:Math.min(1,Math.max(0,(t*1000-600-d.delay)/1800)), e=1-Math.pow(1-p,3);
+      const r=d.on? d.start+(d.end-d.start)*e : d.end;
+      if(!reduce) d.a+= .012*Math.pow(R*1.4/r,1.5);
+      return r;
+    });
+    // metade de trás: disco e pontos atrás do buraco
+    ctx.save(); ctx.shadowColor=AC; ctx.shadowBlur=18; disk(Math.PI,Math.PI*2); ctx.restore();
+    dots.forEach((d,i)=>{ if(Math.sin(d.a)<0) dot(d,pos[i]); });
+    // a luz do disco de trás aparece dobrada em volta do buraco (lente gravitacional)
+    ctx.save(); ctx.shadowColor=AC; ctx.shadowBlur=22;
+    for(let j=0;j<9;j++){
+      ctx.beginPath(); ctx.ellipse(cx,cy,R*(1.22+j*.05),R*(1.12+j*.06),rot,Math.PI,Math.PI*2);
+      ctx.strokeStyle=j<2?`rgba(236,230,255,${.75-j*.2})`:hexA(AC,.55-j*.05); ctx.lineWidth=j<2?2:2.4; ctx.stroke();
+      ctx.beginPath(); ctx.ellipse(cx,cy,R*(1.14+j*.03),R*(1.08+j*.035),rot,0,Math.PI);
+      ctx.strokeStyle=hexA(AC,.22-j*.02); ctx.lineWidth=1.6; ctx.stroke();
+    }
+    ctx.restore();
+    // anel de fótons e o horizonte
+    ctx.beginPath(); ctx.arc(cx,cy,R*1.04,0,Math.PI*2); ctx.strokeStyle='rgba(240,236,255,.85)'; ctx.lineWidth=1.6; ctx.stroke();
+    ctx.beginPath(); ctx.arc(cx,cy,R,0,Math.PI*2); ctx.fillStyle='#050506'; ctx.fill();
+    // metade da frente passa por cima do buraco
+    ctx.save(); ctx.shadowColor=AC; ctx.shadowBlur=18; disk(0,Math.PI); ctx.restore();
+    dots.forEach((d,i)=>{ if(Math.sin(d.a)>=0) dot(d,pos[i]); });
+    if(!reduce) requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body></html>

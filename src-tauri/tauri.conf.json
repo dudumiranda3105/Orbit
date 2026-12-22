@@ -27,14 +27,14 @@
         "transparent": true,
         "skipTaskbar": true,
         "shadow": false,
-        "height": 96,
+        "height": 164,
         "label": "toast",
         "focus": false,
         "visible": false,
         "resizable": false,
         "alwaysOnTop": true,
         "decorations": false,
-        "width": 380,
+        "width": 400,
         "focusable": false
       }
     ],

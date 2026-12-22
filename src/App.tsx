@@ -15,6 +15,7 @@ import {
 import { listen } from "@tauri-apps/api/event";
 import { isTauri } from "@tauri-apps/api/core";
 import * as api from "./lib/api";
+import { applyAccentVars, DEFAULT_ACCENT } from "./lib/accent";
 import {
   ensureFreshSession,
   refreshBackoffSeconds,
@@ -59,22 +60,16 @@ function ThemeProvider({ children }: { children: ReactNode }) {
     const root = document.documentElement;
     const system = matchMedia("(prefers-color-scheme: light)");
     function apply() {
-      root.dataset.theme =
+      const resolvedTheme: "light" | "dark" =
         data?.theme === "system"
           ? system.matches
             ? "light"
             : "dark"
-          : data?.theme || "dark";
-      const accent = data?.accent || "#8b5cf6";
-      root.style.setProperty("--accent", accent);
-      root.style.setProperty(
-        "--on-accent",
-        ["#ffffff", "#fff", "#f2f2f2", "#10b981", "#f97316"].includes(
-          accent.toLowerCase(),
-        )
-          ? "#111"
-          : "#fff",
-      );
+          : data?.theme === "light"
+            ? "light"
+            : "dark";
+      root.dataset.theme = resolvedTheme;
+      applyAccentVars(root, data?.accent || DEFAULT_ACCENT, resolvedTheme);
     }
     apply();
     system.addEventListener("change", apply);

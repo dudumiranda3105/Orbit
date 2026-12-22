@@ -168,7 +168,7 @@ it("exibe seleção da Steam após cadastro instantâneo e sincroniza", async ()
     if (cmd === "get_settings") {
       return {
         theme: "dark",
-        accent: "#8b5cf6",
+        accent: "#7b5cd6",
         startScreen: "home",
         notifyCard: true,
         notifyWindows: true,
@@ -205,7 +205,7 @@ it("exibe seleção da Steam após cadastro instantâneo e sincroniza", async ()
 
   await screen.findByText("Conectar plataformas");
   await screen.findByText(/2 contas encontradas/);
-  await screen.findByText(/não poderá ser alterada/);
+  await screen.findByText(/desvincular a conta nas Configurações/);
   fireEvent.click(screen.getByRole("radio", { name: /Dudinha/ }));
   fireEvent.click(
     screen.getByRole("button", {

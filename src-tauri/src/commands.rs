@@ -56,7 +56,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: "dark".into(),
-            accent: "#8b5cf6".into(),
+            accent: "#7b5cd6".into(),
             start_screen: "home".into(),
             notify_card: true,
             notify_windows: true,
@@ -74,6 +74,8 @@ pub fn prefs(db: &Db) -> AppResult<Settings> {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AchievementView {
+    #[serde(skip)]
+    pub count: usize,
     pub id: i64,
     pub game_id: i64,
     pub game_name: String,
@@ -85,9 +87,19 @@ pub struct AchievementView {
     pub global_pct: Option<f64>,
     pub unlocked_at: Option<i64>,
     pub origin: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub game_unlocked: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub game_total: Option<i64>,
 }
 pub fn view(db: &Db, a: AchRow) -> AppResult<AchievementView> {
+    let (total, unlocked): (i64, i64) = db.conn().query_row(
+        "SELECT count(a.id), count(u.achievement_id) FROM achievements a LEFT JOIN unlocks u ON a.id=u.achievement_id WHERE a.game_id=?1",
+        [a.game_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
     Ok(AchievementView {
+        count: 1,
         id: a.id,
         game_id: a.game_id,
         game_name: games::get(db, a.game_id)?.name,
@@ -103,6 +115,8 @@ pub fn view(db: &Db, a: AchRow) -> AppResult<AchievementView> {
         },
         unlocked_at: a.unlocked_at,
         origin: a.origin,
+        game_unlocked: (total > 0).then_some(unlocked),
+        game_total: (total > 0).then_some(total),
     })
 }
 fn views(db: &Db, items: Vec<AchRow>) -> AppResult<Vec<AchievementView>> {
@@ -236,12 +250,13 @@ fn home_data(db: &Db) -> AppResult<Value> {
     let today = Local::now().date_naive();
     let mut list = cards(db, Filter::default())?;
     let hero = list.first().map(|g| detail(db, g.id)).transpose()?;
+    let completed: Vec<GameCard> = list.iter().filter(|g| g.complete).cloned().collect();
     list.retain(|g| g.minutes > 0 || g.last_played.is_some());
     list.truncate(12);
     let p = profile::get(db)?;
     let t = stats::totals(db)?;
     Ok(json!({
-        "hero": hero, "continueList": list,
+        "hero": hero, "continueList": list, "completed": completed,
         "card": {
             "name": p.name, "avatar": p.avatar,
             "yearMinutes": stats::year_minutes(db, today.year())?,
@@ -276,18 +291,28 @@ pub fn update_game(state: App, id: i64, patch: Value) -> AppResult<()> {
 fn update_game_inner(db: &Db, id: i64, patch: Value) -> AppResult<()> {
     let fav: Option<Option<i64>> = field(&patch, "favoriteRank")?;
     let exe: Option<String> = field(&patch, "exePath")?;
+    if let Some(exe_path) = &exe {
+        let p = Path::new(exe_path);
+        if !p.is_absolute()
+            || !p
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+        {
+            return Err(err("Selecione um executável válido"));
+        }
+    }
     let source_id: Option<i64> = field(&patch, "sourceId")?;
     let gp = games::GamePatch {
-            name: field(&patch, "name")?,
-            steam_appid: field(&patch, "steamAppid")?,
-            cover: field(&patch, "cover")?,
-            hero: field(&patch, "hero")?,
-            logo: field(&patch, "logo")?,
-            hidden: field(&patch, "hidden")?,
-            finished: field(&patch, "finished")?,
-            rating: field(&patch, "rating")?,
-            favorite_rank: fav,
-        };
+        name: field(&patch, "name")?,
+        steam_appid: field(&patch, "steamAppid")?,
+        cover: field(&patch, "cover")?,
+        hero: field(&patch, "hero")?,
+        logo: field(&patch, "logo")?,
+        hidden: field(&patch, "hidden")?,
+        finished: field(&patch, "finished")?,
+        rating: field(&patch, "rating")?,
+        favorite_rank: fav,
+    };
     // Quem tinha a posição só a perde se a atualização der certo.
     let mut displaced = None;
     if let Some(Some(rank)) = fav {
@@ -319,12 +344,6 @@ fn update_game_inner(db: &Db, id: i64, patch: Value) -> AppResult<()> {
     }
     if let Some(exe_path) = exe {
         let p = Path::new(&exe_path);
-        if !p
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-        {
-            return Err(err("Selecione um executável válido"));
-        }
         let dir = p
             .parent()
             .map(|d| d.display().to_string())
@@ -627,6 +646,25 @@ pub async fn set_settings(app: AppHandle, state: App<'_>, patch: Value) -> AppRe
     }
     settings::set(&state.db, "settings", &s)
 }
+fn unlink_steam_inner(db: &Db) -> AppResult<()> {
+    let mut s = prefs(db)?;
+    s.steam_locked = false;
+    s.steam_id = None;
+    let mut conn = db.conn();
+    let tx = conn.transaction()?;
+    tx.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('settings',?1),('steamAutoPickDisabled','true')",
+        [serde_json::to_string(&s).map_err(err)?])?;
+    tx.execute("DELETE FROM settings WHERE key='steamSyncError'", [])?;
+    tx.commit()?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn unlink_steam_account(state: App<'_>) -> AppResult<()> {
+    let _guard = state.syncing.lock().await;
+    unlink_steam_inner(&state.db)
+}
+
 fn steam() -> AppResult<Option<SteamApi>> {
     Ok(secrets::get(SecretKey::SteamApiKey)?
         .map(|key| SteamApi::new("https://api.steampowered.com", key)))
@@ -657,7 +695,10 @@ fn steam_status_detail(
 ) -> Value {
     let (state, detail) = if user.is_none() {
         if !key {
-            ("missing_key", "Selecione sua conta principal da Steam".to_string())
+            (
+                "missing_key",
+                "Selecione sua conta principal da Steam".to_string(),
+            )
         } else {
             ("not_found", "Informe o perfil da Steam".to_string())
         }
@@ -737,7 +778,12 @@ pub fn watch_paths(db: &Db) -> AppResult<Vec<std::path::PathBuf>> {
 }
 /// Erro de uma pasta fica no observador (aparece em `list_folders`) e não faz a ação, já salva, falhar.
 fn reload(state: &Runtime) -> AppResult<()> {
-    if let Some(w) = state.watcher.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+    if let Some(w) = state
+        .watcher
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_mut()
+    {
         w.set_folders(watch_paths(&state.db)?);
     }
     Ok(())
@@ -882,7 +928,7 @@ pub fn add_manual_game(state: App, game: ManualGame) -> AppResult<i64> {
         watch = save.file.parent().map(|p| p.display().to_string());
     }
     let (game_id, _) = merge::attach(&state.db, src, &game.name, appid)?;
-    achievements::upsert_schema(&state.db, game_id, &schema)?;
+    emu::store_schema(&state.db, game_id, appid, &schema)?;
     if game.cover.is_some() {
         games::update(
             &state.db,
@@ -988,7 +1034,8 @@ pub fn detect_steam(app: AppHandle) -> Value {
 }
 fn ensure_local_steam_id(db: &Db, steam_dir: Option<&Path>) -> AppResult<Option<String>> {
     let mut s = prefs(db)?;
-    if s.steam_id.is_none() {
+    if s.steam_id.is_none() && !settings::get::<bool>(db, "steamAutoPickDisabled")?.unwrap_or(false)
+    {
         if let Some(dir) = steam_dir {
             let users = steam_local::list_users(dir);
             if users.len() == 1 {
@@ -1080,8 +1127,8 @@ pub async fn synchronize(app: AppHandle, local: bool) -> AppResult<()> {
             }
             let _ = app.emit("library-changed", ());
         }
+        deps.steam = steam()?;
         if let Some(id) = &deps.steam_id {
-            deps.steam = steam()?;
             if let Some(api) = &deps.steam {
                 if let Err(e) = seed_profile(&db, api, id).await {
                     eprintln!("Orbit: {e}");
@@ -1106,6 +1153,17 @@ pub async fn synchronize(app: AppHandle, local: bool) -> AppResult<()> {
                 let _ = cache_local_steam_art(&db, sdir, idir);
             }
             let _ = settings::set::<Option<String>>(&db, "steamSyncError", &None);
+            let _ = app.emit("library-changed", ());
+        }
+        if local
+            && emu::metadata::enrich(
+                &db,
+                deps.steam.as_ref(),
+                deps.steam_id.as_deref(),
+                &SteamPublic::default(),
+            )
+            .await?
+        {
             let _ = app.emit("library-changed", ());
         }
         Ok(())
@@ -1165,7 +1223,13 @@ mod tests {
         let ok = steam_status_detail(true, Some("1"), 31, Some("iSoft"), None);
         assert_eq!(ok["state"], "connected");
         assert_eq!(ok["detail"], "Conectado como iSoft, 31 jogos");
-        let err = steam_status_detail(true, Some("1"), 31, Some("iSoft"), Some("chave da Steam recusada"));
+        let err = steam_status_detail(
+            true,
+            Some("1"),
+            31,
+            Some("iSoft"),
+            Some("chave da Steam recusada"),
+        );
         assert_eq!(err["state"], "error");
         assert_eq!(err["detail"], "chave da Steam recusada");
     }
@@ -1355,6 +1419,33 @@ mod tests {
     }
 
     #[test]
+    fn unlink_keeps_library_and_does_not_relink_on_sync() {
+        let db = Db::open_in_memory().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join("config")).unwrap();
+        std::fs::write(
+            tmp.path().join("config/loginusers.vdf"),
+            r#""users" { "76561198123456789" { "PersonaName" "OrbitUser" "MostRecent" "1" } }"#,
+        )
+        .unwrap();
+        let linked = Settings {
+            steam_id: Some("76561198123456789".into()),
+            steam_locked: true,
+            ..Default::default()
+        };
+        settings::set(&db, "settings", &linked).unwrap();
+        games::upsert_source(&db, &games::NewSource::new("steam", "42", "Exemplo")).unwrap();
+        db.conn().execute_batch("INSERT INTO achievements(game_id,api_name,name) VALUES(1,'A','A');INSERT INTO unlocks VALUES(1,123,'steam',1);").unwrap();
+        unlink_steam_inner(&db).unwrap();
+        assert!(!prefs(&db).unwrap().steam_locked);
+        assert_eq!(ensure_local_steam_id(&db, Some(tmp.path())).unwrap(), None);
+        assert_eq!(games::get(&db, 1).unwrap().name, "Exemplo");
+        assert_eq!(
+            achievements::for_game(&db, 1).unwrap()[0].unlocked_at,
+            Some(123)
+        );
+    }
+    #[test]
     fn steam_locked_prevents_changing_or_unlocking_primary_account() {
         let initial = Settings::default();
         let locked = merge_settings_patch(
@@ -1409,5 +1500,84 @@ mod tests {
 
         let id = ensure_local_steam_id(&db, Some(&steam_dir)).unwrap();
         assert_eq!(id, None);
+    }
+    #[test]
+    fn regression_bad_exe_does_not_rename_game() {
+        let db = Db::open_in_memory().unwrap();
+        games::upsert_source(&db, &games::NewSource::new("manual", "x", "Original")).unwrap();
+        assert!(
+            update_game_inner(&db, 1, json!({"name":"Novo","exePath":"C:/Games/file.txt"}))
+                .is_err()
+        );
+        assert_eq!(games::get(&db, 1).unwrap().name, "Original");
+    }
+
+    #[test]
+    fn home_data_includes_completed_games_and_empty_when_none() {
+        let db = Db::open_in_memory().unwrap();
+        games::upsert_source(&db, &games::NewSource::new("steam", "10", "Incompleto")).unwrap();
+        games::upsert_source(&db, &games::NewSource::new("steam", "20", "Completo A")).unwrap();
+        games::upsert_source(&db, &games::NewSource::new("steam", "30", "Completo B")).unwrap();
+        db.conn()
+            .execute_batch(
+                "INSERT INTO achievements(id, game_id, api_name, name) VALUES
+                    (1, 1, 'a1', 'A1'),
+                    (2, 1, 'a2', 'A2'),
+                    (3, 2, 'b1', 'B1'),
+                    (4, 3, 'c1', 'C1');
+                 INSERT INTO unlocks(achievement_id, unlocked_at, origin, notified) VALUES
+                    (1, 100, 'steam', 1);",
+            )
+            .unwrap();
+
+        // Nenhum jogo 100% ainda
+        let initial = home_data(&db).unwrap();
+        assert_eq!(initial["completed"], json!([]));
+
+        // Completa jogos 2 e 3, com lastPlayed maior no 3 para verificar a ordem
+        settings::set(&db, "steamLastPlayed:20", &100_i64).unwrap();
+        settings::set(&db, "steamLastPlayed:30", &500_i64).unwrap();
+        db.conn()
+            .execute_batch(
+                "INSERT INTO unlocks(achievement_id, unlocked_at, origin, notified) VALUES
+                    (3, 200, 'steam', 1),
+                    (4, 300, 'steam', 1);",
+            )
+            .unwrap();
+
+        let after = home_data(&db).unwrap();
+        let completed = after["completed"].as_array().unwrap();
+        assert_eq!(completed.len(), 2);
+        assert_eq!(completed[0]["name"], "Completo B");
+        assert_eq!(completed[0]["complete"], true);
+        assert_eq!(completed[1]["name"], "Completo A");
+        assert_eq!(completed[1]["complete"], true);
+    }
+
+    #[test]
+    fn view_populates_game_unlocked_and_total() {
+        let db = Db::open_in_memory().unwrap();
+        games::upsert_source(&db, &games::NewSource::new("steam", "526870", "Satisfactory"))
+            .unwrap();
+        db.conn()
+            .execute_batch(
+                "INSERT INTO achievements(id, game_id, api_name, name) VALUES
+                    (1, 1, 'A1', 'Primeira'),
+                    (2, 1, 'A2', 'Segunda'),
+                    (3, 1, 'A3', 'Terceira');
+                 INSERT INTO unlocks(achievement_id, unlocked_at, origin, notified) VALUES
+                    (1, 100, 'steam', 1),
+                    (2, 200, 'steam', 1);",
+            )
+            .unwrap();
+
+        let rows = achievements::for_game(&db, 1).unwrap();
+        let v = view(&db, rows.into_iter().next().unwrap()).unwrap();
+        assert_eq!(v.game_unlocked, Some(2));
+        assert_eq!(v.game_total, Some(3));
+
+        let serialized = json!(v);
+        assert_eq!(serialized["gameUnlocked"], 2);
+        assert_eq!(serialized["gameTotal"], 3);
     }
 }

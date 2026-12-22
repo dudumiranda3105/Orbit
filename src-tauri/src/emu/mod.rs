@@ -161,8 +161,45 @@ fn existing_path(settings: &Path, rel: Option<&Value>) -> Option<String> {
     if rel.is_empty() {
         return None;
     }
-    let p = settings.join(rel);
-    p.is_file().then(|| p.to_string_lossy().into_owned())
+    let file = Path::new(rel);
+    if file.components().any(|c| !matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir)) {
+        return None;
+    }
+    let p = settings.join(file);
+    if !p.is_file() || !p.canonicalize().ok()?.starts_with(settings.canonicalize().ok()?) {
+        return None;
+    }
+    Some(p.to_string_lossy().into_owned())
+}
+
+/// Apenas imagens copiadas para a pasta autorizada pelo protocolo asset.
+pub fn store_schema(db: &crate::db::Db, game: i64, appid: Option<u32>, schema: &[SchemaAch]) -> AppResult<()> {
+    let database = db.conn().path().map(PathBuf::from);
+    let cache = database.as_deref().and_then(Path::parent).map(|dir| {
+        let key = appid.map(|id| id.to_string()).unwrap_or_else(|| format!("local-{game}"));
+        dir.join("images").join("emu").join(key)
+    });
+    let copy = |path: &str| -> Option<String> {
+        let dir = cache.as_ref()?;
+        let src = Path::new(path);
+        let ext = src.extension()?.to_str()?.to_ascii_lowercase();
+        if !matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp" | "ico") {
+            return None;
+        }
+        let dest = dir.join(src.file_name()?);
+        let bytes = fs::read(src).ok()?;
+        if fs::read(&dest).ok().as_ref() != Some(&bytes) {
+            fs::create_dir_all(dir).ok()?;
+            fs::write(&dest, bytes).ok()?;
+        }
+        dest.to_str().map(str::to_owned)
+    };
+    let mut rows = schema.to_vec();
+    for item in &mut rows {
+        item.icon = item.icon.as_deref().and_then(copy);
+        item.icon_gray = item.icon_gray.as_deref().and_then(copy);
+    }
+    crate::db::achievements::upsert_schema(db, game, &rows)
 }
 
 /// Lê um arquivo de texto, tirando o BOM UTF-8 do início.
@@ -331,3 +368,46 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+    #[test]
+    fn copies_local_icons_into_app_data() {
+        let root = tempfile::tempdir().unwrap();
+        let game = root.path().join("game");
+        let dir = game.join("steam_settings");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("achievements.json"),
+            r#"[{"name":"A","icon":"win.png","icongray":"missing.png"}]"#,
+        )
+        .unwrap();
+        fs::write(dir.join("win.png"), b"first").unwrap();
+        let db = crate::db::Db::open(&root.path().join("orbit.db")).unwrap();
+        crate::db::games::upsert_source(
+            &db,
+            &crate::db::games::NewSource::new("folder", "1", "Game"),
+        )
+        .unwrap();
+        let (_, schema) = local_schema(&game).unwrap();
+        store_schema(&db, 1, Some(42), &schema).unwrap();
+        let dest = root
+            .path()
+            .join("images")
+            .join("emu")
+            .join("42")
+            .join("win.png");
+        let rows = crate::db::achievements::for_game(&db, 1).unwrap();
+        assert_eq!(rows[0].icon.as_deref(), dest.to_str());
+        assert!(rows[0].icon_gray.is_none());
+        assert_eq!(fs::read(&dest).unwrap(), b"first");
+        let time = dest.metadata().unwrap().modified().unwrap();
+        store_schema(&db, 1, Some(42), &schema).unwrap();
+        assert_eq!(time, dest.metadata().unwrap().modified().unwrap());
+        fs::write(dir.join("win.png"), b"other").unwrap();
+        store_schema(&db, 1, Some(42), &schema).unwrap();
+        assert_eq!(fs::read(dest).unwrap(), b"other");
+    }
+}
+pub mod metadata;

@@ -33,6 +33,7 @@ import {
   setFolderEnabled,
   setSecret,
   setSettings,
+  unlinkSteamAccount,
   syncNow,
   testToast,
   type AccountStatus,
@@ -41,13 +42,14 @@ import {
   type Settings as SettingsData,
   type SyncProgress,
 } from "../lib/api";
+import { applyAccentVars, DEFAULT_ACCENT } from "../lib/accent";
 import { background } from "../lib/media";
 import { Segmented } from "../components/Segmented";
 import { SourceIcon } from "../components/SourceIcon";
 import { Toggle } from "../components/Toggle";
 
 const ACCENTS = [
-  { name: "Roxo", color: "#8b5cf6" },
+  { name: "Roxo", color: "#7b5cd6" },
   { name: "Azul", color: "#5b67ff" },
   { name: "Verde", color: "#10b981" },
   { name: "Rosa", color: "#ec4899" },
@@ -72,15 +74,8 @@ const PHASE_LABELS: Record<SyncProgress["phase"], string> = {
 
 function applyAccentNow(color: string) {
   const root = document.documentElement;
-  root.style.setProperty("--accent", color);
-  root.style.setProperty(
-    "--on-accent",
-    ["#ffffff", "#fff", "#f2f2f2", "#10b981", "#f97316"].includes(
-      color.toLowerCase(),
-    )
-      ? "#111"
-      : "#fff",
-  );
+  const theme = root.dataset.theme === "light" ? "light" : "dark";
+  applyAccentVars(root, color, theme);
 }
 
 function formatStoreStatus(s?: AccountStatus) {
@@ -194,6 +189,16 @@ export function Settings() {
     onError: (e) => setError(String(e)),
   });
 
+  const unlinkSteam = useMutation({
+    mutationFn: unlinkSteamAccount,
+    onSuccess: async () => {
+      setError("");
+      setSteamIdDraft(null);
+      await client.invalidateQueries();
+    },
+    onError: (e) => setError(String(e)),
+  });
+
   const removeSteamKeyMut = useMutation({
     mutationFn: () => setSecret("steamApiKey", ""),
     onSuccess: () => {
@@ -270,7 +275,7 @@ export function Settings() {
 
   const s: SettingsData = settings ?? {
     theme: "dark",
-    accent: "#8b5cf6",
+    accent: DEFAULT_ACCENT,
     startScreen: "home",
     notifyCard: true,
     notifyWindows: true,
@@ -479,13 +484,15 @@ export function Settings() {
                 </span>
               </div>
               <div className="opt-actions">
-                <button
-                  type="button"
-                  className="btn soft sm"
-                  onClick={() => navigate("/entrar?etapa=conectar")}
-                >
-                  Testar configuração inicial
-                </button>
+                {import.meta.env.DEV && (
+                  <button
+                    type="button"
+                    className="btn soft sm"
+                    onClick={() => navigate("/entrar?etapa=conectar")}
+                  >
+                    Testar configuração inicial
+                  </button>
+                )}
                 {cloudSession ? (
                   <button
                     type="button"
@@ -543,13 +550,24 @@ export function Settings() {
                     {lockedUser?.accountName
                       ? `@${lockedUser.accountName} · `
                       : ""}
-                    {s.steamId} · Conta principal vinculada permanentemente
+                    {s.steamId} · Conta principal vinculada
                   </span>
                 </div>
                 <span className="steam-lock-pill">
                   <LockSimple size={14} weight="fill" />
                   Travada
                 </span>
+                <button
+                  className="btn soft sm"
+                  disabled={unlinkSteam.isPending}
+                  onClick={() => {
+                    if (window.confirm("Desvincular conta da Steam? Os jogos e conquistas já salvos continuam aqui.")) {
+                      unlinkSteam.mutate();
+                    }
+                  }}
+                >
+                  Desvincular conta
+                </button>
               </div>
             ) : detectedUsers.length > 0 ? (
               <div className="cfg-steam-box">
@@ -602,8 +620,7 @@ export function Settings() {
                 </div>
                 <p className="steam-lock-warn">
                   <LockSimple size={15} weight="bold" />
-                  Atenção: ao salvar e vincular sua conta principal da Steam,
-                  ela não poderá ser alterada depois.
+                  Para trocar de conta depois, desvincule a conta atual.
                 </p>
               </div>
             ) : null}

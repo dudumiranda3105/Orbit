@@ -617,7 +617,7 @@ export function Auth({ onDone }: { onDone?: () => void }) {
                         )?.personaName || selectedSteamId}
                       </b>
                       <span>
-                        Conta principal vinculada permanentemente (
+                        Conta principal vinculada (
                         {selectedSteamId}).
                       </span>
                     </div>
@@ -678,8 +678,7 @@ export function Auth({ onDone }: { onDone?: () => void }) {
                     </div>
                     <p className="steam-lock-warn">
                       <LockSimple size={15} weight="bold" />
-                      Atenção: depois de vincular sua conta principal da Steam,
-                      ela não poderá ser alterada.
+                      Você pode desvincular a conta nas Configurações.
                     </p>
                   </div>
                 ) : (
@@ -700,8 +699,7 @@ export function Auth({ onDone }: { onDone?: () => void }) {
                     </div>
                     <p className="steam-lock-warn">
                       <LockSimple size={15} weight="bold" />
-                      Atenção: depois de vincular sua conta principal da Steam,
-                      ela não poderá ser alterada.
+                      Você pode desvincular a conta nas Configurações.
                     </p>
                   </div>
                 )}

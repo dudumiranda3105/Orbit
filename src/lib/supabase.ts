@@ -413,7 +413,7 @@ async function authedRest(
   const cfg = getSupabaseConfig();
   if (!cfg) throw new Error("sem-config");
   let active = session ?? (await ensureFreshSession());
-  if (!active) throw new Error(getStoredSession() ? "sem-servidor" : "sem-sessao");
+  if (!active) throw new Error(getStoredSession()?.refreshToken ? "sem-servidor" : "sem-sessao");
   const run = (token: string) =>
     fetch(`${cfg.url}/rest/v1${path}`, {
       ...init,
@@ -432,7 +432,7 @@ async function authedRest(
       stored && stored.accessToken !== active.accessToken
         ? stored
         : await refreshGated();
-    if (!next) throw new Error(getStoredSession() ? "sem-servidor" : "sem-sessao");
+    if (!next) throw new Error(getStoredSession()?.refreshToken ? "sem-servidor" : "sem-sessao");
     active = next;
     res = await run(active.accessToken);
   }

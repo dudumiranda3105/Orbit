@@ -12,7 +12,8 @@ function block(selector: string): string {
 
 describe("tokens.css", () => {
   it("define a cor de destaque padrão e as fontes", () => {
-    expect(css).toContain("--accent:#8b5cf6");
+    expect(css).toContain("--accent:#7b5cd6");
+    expect(css).toContain("--accent-text:#ab96f2");
     expect(css).toContain("--on-accent:#fff");
     expect(css).toContain('--head:"SpaceGrotesk"');
     expect(css).toContain('--body:"Onest"');
@@ -36,4 +37,9 @@ describe("tokens.css", () => {
       expect(b).toContain(v);
     }
   });
+});
+
+it("permite encolher a coluna de conquistas em janelas estreitas", () => {
+  const orbit = readFileSync(resolve(__dirname, "orbit.css"), "utf8").replace(/\s+/g, "");
+  expect(orbit).toContain(".ar{grid-template-columns:48pxminmax(0,1fr)");
 });
