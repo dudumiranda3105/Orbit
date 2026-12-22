@@ -4,6 +4,16 @@
 
 <p align="center"><a href="#como-experimentar"><img src="docs/images/orbit-experimentar.png" alt="Experimentar no Windows" width="278" height="46"></a></p>
 
+<p align="center">
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-25252B?logo=rust&amp;logoColor=white">
+  <img alt="Tauri 2" src="https://img.shields.io/badge/Tauri%202-25252B?logo=tauri&amp;logoColor=FFC131">
+  <img alt="React" src="https://img.shields.io/badge/React-25252B?logo=react&amp;logoColor=61DAFB">
+  <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-25252B?logo=typescript&amp;logoColor=79B8FF">
+  <img alt="SQLite" src="https://img.shields.io/badge/SQLite-25252B?logo=sqlite&amp;logoColor=8CD4FF">
+</p>
+
+<p align="center"><strong>Português (Brasil)</strong> · <a href="README.en.md" lang="en">English</a></p>
+
 ## O que o Orbit faz
 
 Reúna jogos da **Steam, Epic Games, GOG Galaxy e pastas locais**. Abra seus jogos pelo Orbit e acompanhe o que jogou, por quanto tempo e quais conquistas desbloqueou.
