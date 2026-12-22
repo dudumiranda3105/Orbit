@@ -33,6 +33,7 @@ import {
   syncOrbitAvatarToDiscord,
 } from "../lib/supabase";
 import { SteamFamilyConnect } from "../components/SteamFamilyConnect";
+import { LogWebhook } from "../components/LogWebhook";
 import {
   accountStatus,
   addFolder,
@@ -1196,6 +1197,7 @@ export function Settings() {
                 Abrir pasta
               </button>
             </div>
+            <LogWebhook />
           </section>
 
           {isDev && (

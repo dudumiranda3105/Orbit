@@ -254,6 +254,15 @@ export const splitSource = (sourceId: number) =>
 export const launchGame = (id: number) => invoke<void>("launch_game", { id });
 export const openGameFolder = (id: number) =>
   invoke<void>("open_game_folder", { id });
+export interface LogWebhookStatus {
+  connected: boolean;
+  error: string | null;
+}
+export const getLogWebhookStatus = () =>
+  invoke<LogWebhookStatus | null>("log_webhook_status");
+/** Vazio desconecta. O endereço vai para o cofre do Windows e não volta para a tela. */
+export const setLogWebhook = (url: string) =>
+  invoke<void>("set_log_webhook", { url });
 export const openLogFolder = () => invoke<void>("open_log_folder");
 export const detectPcSpecs = () =>
   invoke<SetupItem[]>("detect_pc_specs");

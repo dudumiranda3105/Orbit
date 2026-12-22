@@ -5,6 +5,7 @@ mod commands;
 mod db;
 mod discord;
 mod emu;
+mod logship;
 mod error;
 mod merge;
 mod secrets;
@@ -126,6 +127,7 @@ fn background(handle: AppHandle) {
         discord::run_worker(db.clone(), rpc, dir);
     }
     tracker::run_tracker(db.clone(), handle.clone());
+    logship::run_worker(db.clone());
     tauri::async_runtime::spawn(async move {
         if let Err(e) = refresh_folders(&handle.state::<Runtime>().watcher, || {
             commands::watch_paths(&db)
@@ -165,6 +167,8 @@ pub fn run() {
             commands::open_game_folder,
             commands::open_log_folder,
             commands::log_frontend_error,
+            commands::set_log_webhook,
+            commands::log_webhook_status,
             commands::detect_pc_specs,
             commands::install_game,
             commands::recent_unlocks,

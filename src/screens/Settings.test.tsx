@@ -396,3 +396,26 @@ it("abre a pasta do registro de erros e explica o que sai do PC", async () => {
   expect(screen.getByText(/nome e bio vão para a nuvem/i)).toBeTruthy();
   expect(screen.queryByText("Seus dados ficam só neste PC.")).toBeNull();
 });
+
+it("conecta o webhook de erros sem mostrar o endereço e permite desconectar", async () => {
+  setup();
+  const url = "https://discord.com/api/webhooks/123/abc";
+  const input = (await screen.findByLabelText("Webhook do Discord")) as HTMLInputElement;
+  expect(input.type).toBe("password");
+  expect(screen.getByText(/nome do seu perfil/i)).toBeTruthy();
+
+  let connected = false;
+  const base = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+    if (cmd === "set_log_webhook") connected = Boolean((args as { url: string }).url);
+    if (cmd === "log_webhook_status") return { connected, error: null };
+    return base(cmd, args);
+  });
+  fireEvent.change(input, { target: { value: url } });
+  fireEvent.click(screen.getByRole("button", { name: "Conectar" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("set_log_webhook", { url }));
+
+  fireEvent.click(await screen.findByRole("button", { name: "Desconectar" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("set_log_webhook", { url: "" }));
+  expect(await screen.findByLabelText("Webhook do Discord")).toBeTruthy();
+});

@@ -8,8 +8,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-const FILE: &str = "orbit.log";
-const OLD_FILE: &str = "orbit.old.log";
+pub(crate) const FILE: &str = "orbit.log";
+pub(crate) const OLD_FILE: &str = "orbit.old.log";
 const MAX_BYTES: u64 = 1024 * 1024;
 const MAX_MESSAGE: usize = 2000;
 /// O mesmo erro repetido (ex.: a cada 5 s no rastreador) entra só uma vez neste intervalo.
@@ -124,7 +124,9 @@ fn drop_url_queries(text: &str) -> String {
         let end = url
             .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ')' | '>'))
             .unwrap_or(url.len());
-        out.push_str(url[..end].split(['?', '#']).next().unwrap_or(""));
+        let path = url[..end].split(['?', '#']).next().unwrap_or("");
+        // Num webhook, o segredo faz parte do caminho.
+        out.push_str(path.split_inclusive("/webhooks/").next().unwrap_or(""));
         rest = &url[end..];
     }
     out + rest
@@ -167,6 +169,8 @@ mod tests {
         assert!(!out.contains("SEGREDO"), "{out}");
         assert!(out.contains("https://api.steampowered.com/X/v1/"), "{out}");
         assert!(out.ends_with("(tempo)"), "{out}");
+        let hook = scrub("falhou https://discord.com/api/webhooks/123/TOKENSECRETO agora", home);
+        assert!(!hook.contains("TOKENSECRETO") && hook.ends_with(" agora"), "{hook}");
         assert_eq!(scrub("conta 76561198000000001 recusada", home), "conta [SteamID] recusada");
         assert_eq!(scrub("app 1408720 ignorado", home), "app 1408720 ignorado");
         assert_eq!(scrub(r"c:\users\fulano\Jogos\ação.exe", home), r"%USERPROFILE%\Jogos\ação.exe");

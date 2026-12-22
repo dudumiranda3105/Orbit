@@ -593,6 +593,14 @@ pub fn open_log_folder() -> AppResult<()> {
         .map_err(err)?;
     Ok(())
 }
+#[tauri::command]
+pub async fn set_log_webhook(state: App<'_>, url: String) -> AppResult<()> {
+    crate::logship::connect(&state.db, &url).await
+}
+#[tauri::command(async)]
+pub fn log_webhook_status() -> AppResult<crate::logship::Status> {
+    crate::logship::status()
+}
 #[tauri::command(async)]
 pub fn log_frontend_error(message: String) {
     log_error!("Interface: {message}");
