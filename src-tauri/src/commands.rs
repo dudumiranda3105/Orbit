@@ -38,9 +38,6 @@ type App<'a> = State<'a, Runtime>;
 fn err(e: impl std::fmt::Display) -> AppError {
     AppError::Parse(e.to_string())
 }
-fn default_discord_rpc() -> bool {
-    true
-}
 fn default_discord_rpc_mode() -> String {
     "auto".into()
 }
@@ -62,7 +59,8 @@ pub struct Settings {
     pub steam_id: Option<String>,
     #[serde(default)]
     pub steam_locked: bool,
-    #[serde(default = "default_discord_rpc")]
+    /// Desligado até a pessoa escolher: mostra a outros o que ela joga.
+    #[serde(default)]
     pub discord_rpc: bool,
     #[serde(default = "default_discord_rpc_mode")]
     pub discord_rpc_mode: String,
@@ -82,7 +80,7 @@ impl Default for Settings {
             autostart: true,
             steam_id: None,
             steam_locked: false,
-            discord_rpc: true,
+            discord_rpc: false,
             discord_rpc_mode: "auto".into(),
             discord_app_id: default_discord_app_id(),
         }
@@ -1963,6 +1961,19 @@ mod tests {
             achievements::for_game(&db, 1).unwrap()[0].unlocked_at,
             Some(123)
         );
+    }
+    #[test]
+    fn discord_is_off_until_the_user_turns_it_on() {
+        assert!(!Settings::default().discord_rpc);
+
+        // Configuração salva antes de a opção existir: ninguém escolheu ligar.
+        let mut saved = serde_json::to_value(Settings::default()).unwrap();
+        saved.as_object_mut().unwrap().remove("discordRpc");
+        assert!(!serde_json::from_value::<Settings>(saved.clone()).unwrap().discord_rpc);
+
+        // Quem já escolheu continua com a própria escolha.
+        saved["discordRpc"] = json!(true);
+        assert!(serde_json::from_value::<Settings>(saved).unwrap().discord_rpc);
     }
     #[test]
     fn steam_locked_prevents_changing_or_unlocking_primary_account() {

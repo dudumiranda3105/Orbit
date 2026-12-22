@@ -30,6 +30,7 @@ import {
 import {
   getStoredSession,
   signOut as signOutCloud,
+  syncOrbitAvatarToDiscord,
 } from "../lib/supabase";
 import { SteamFamilyConnect } from "../components/SteamFamilyConnect";
 import {
@@ -328,11 +329,11 @@ export function Settings() {
     autostart: true,
     steamId: null,
     steamLocked: false,
-    discordRpc: true,
+    discordRpc: false,
     discordRpcMode: "auto",
     discordAppId: "1584014895001632900",
   };
-  const discordEnabled = s.discordRpc ?? true;
+  const discordEnabled = s.discordRpc ?? false;
   const discordMode = s.discordRpcMode ?? "auto";
   const discordAppValue = discordAppDraft ?? s.discordAppId ?? "";
   const discordModeHelp =
@@ -1052,7 +1053,9 @@ export function Settings() {
               <div className="tx">
                 <b>Ativar Rich Presence</b>
                 <span>
-                  Envia automaticamente para o Discord local enquanto você joga.
+                  Seus amigos do Discord veem o que você joga e a tela aberta no
+                  Orbit. Com conta no Orbit, sua foto vai para um endereço
+                  público para aparecer lá.
                 </span>
               </div>
               <Toggle
@@ -1060,7 +1063,14 @@ export function Settings() {
                 hideLabel
                 checked={discordEnabled}
                 onChange={(discordRpc) =>
-                  updateSettingsMut.mutate({ discordRpc })
+                  updateSettingsMut.mutate(
+                    { discordRpc },
+                    {
+                      onSuccess: () => {
+                        if (discordRpc) void syncOrbitAvatarToDiscord(true);
+                      },
+                    },
+                  )
                 }
               />
             </div>

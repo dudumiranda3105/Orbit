@@ -10,7 +10,14 @@ import {
   saveSupabaseConfig,
   signInWithPassword,
   signOut,
+  syncOrbitAvatarToDiscord,
 } from "./supabase";
+import { invoke } from "@tauri-apps/api/core";
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(),
+  isTauri: () => true,
+}));
 
 const now = () => Math.floor(Date.now() / 1000);
 
@@ -271,4 +278,37 @@ it.each([true,false])("sessão sem refreshToken expirada ou recusada (%s)", asyn
   putSession({ expiresAt: now() + (expired ? -10 : 500), refreshToken: "" });
   vi.mocked(fetch).mockResolvedValue(json({},401));
   expect((await saveCloudProfile({ bio: "oi" })).error).toContain("sessão venceu");
+});
+
+function mockAvatar(discordRpc: boolean) {
+  vi.mocked(invoke).mockReset();
+  vi.mocked(invoke).mockImplementation(async (cmd) => {
+    if (cmd === "get_settings") return { discordRpc };
+    if (cmd === "read_avatar_file")
+      return { bytes: [1], contentType: "image/png", ext: "png", source: "a.png" };
+    return null;
+  });
+}
+
+it("não envia a foto para a nuvem com o Discord desligado", async () => {
+  putSession();
+  mockAvatar(false);
+  await syncOrbitAvatarToDiscord(true);
+  expect(fetch).not.toHaveBeenCalled();
+  expect(invoke).not.toHaveBeenCalledWith("read_avatar_file");
+});
+
+it("envia a foto quando a pessoa liga o Discord", async () => {
+  putSession();
+  mockAvatar(true);
+  vi.mocked(fetch)
+    .mockResolvedValueOnce(json({}))
+    .mockResolvedValueOnce(json([{ id: "u1" }]));
+  await syncOrbitAvatarToDiscord(true);
+  expect(String(vi.mocked(fetch).mock.calls[0][0])).toContain(
+    "/storage/v1/object/avatars/u1/avatar.png",
+  );
+  expect(invoke).toHaveBeenCalledWith("set_discord_avatar_url", {
+    url: expect.stringContaining("/object/public/avatars/u1/avatar.png"),
+  });
 });

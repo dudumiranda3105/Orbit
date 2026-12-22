@@ -548,6 +548,9 @@ export async function syncOrbitAvatarToDiscord(force = false): Promise<void> {
   try {
     const { invoke, isTauri } = await import("@tauri-apps/api/core");
     if (!isTauri()) return;
+    // A foto vai para um endereço público: só com o Discord ligado pela pessoa.
+    const prefs = await invoke<{ discordRpc?: boolean } | null>("get_settings");
+    if (!prefs?.discordRpc) return;
     const file = await invoke<{
       bytes: number[];
       contentType: string;

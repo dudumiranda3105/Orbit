@@ -14,6 +14,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Settings } from "./Settings";
+import { syncOrbitAvatarToDiscord } from "../lib/supabase";
 import type {
   AccountStatus,
   Folder,
@@ -28,6 +29,10 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+vi.mock("../lib/supabase", async (original) => ({
+  ...(await original<typeof import("../lib/supabase")>()),
+  syncOrbitAvatarToDiscord: vi.fn(async () => {}),
+}));
 
 afterEach(() => {
   cleanup();
@@ -345,12 +350,16 @@ it("controla Rich Presence do Discord (toggle, modo e Application ID)", async ()
   setup();
   await screen.findByRole("heading", { name: "Discord" });
 
-  fireEvent.click(screen.getByRole("switch", { name: "Ativar Rich Presence" }));
+  const toggle = screen.getByRole("switch", { name: "Ativar Rich Presence" });
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  expect(screen.getByText(/foto vai para um endereço público/i)).toBeTruthy();
+  fireEvent.click(toggle);
   await waitFor(() =>
     expect(invoke).toHaveBeenCalledWith("set_settings", {
-      patch: { discordRpc: false },
+      patch: { discordRpc: true },
     }),
   );
+  await waitFor(() => expect(syncOrbitAvatarToDiscord).toHaveBeenCalledWith(true));
 
   fireEvent.click(screen.getByRole("button", { name: "Só fora da Steam" }));
   await waitFor(() =>
