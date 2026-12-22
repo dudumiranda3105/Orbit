@@ -49,10 +49,15 @@ const PRIVATE_MSG: &str = "perfil ou detalhes de jogos privados na Steam";
 /// Mensagem do erro HTTP 429; o sync usa esta constante para saber que deve parar o loop.
 pub const RATE_LIMITED_MSG: &str =
     "a Steam limitou as requisições; a sincronização parou e continua na próxima vez";
-/// Erros que valem para a conta inteira (limite, chave recusada, perfil privado): o sync para.
+/// Erros que valem para a conta inteira (limite, chave recusada): o sync para.
 /// Qualquer outro erro é de um jogo só e o sync segue para o próximo.
 pub fn is_fatal_sync_error(e: &AppError) -> bool {
-    matches!(e, AppError::Api(m) if m == RATE_LIMITED_MSG || m == KEY_MSG || m == PRIVATE_MSG)
+    matches!(e, AppError::Api(m) if m == RATE_LIMITED_MSG || m == KEY_MSG)
+}
+/// Mesmo com o perfil público, a Steam responde "not public" para alguns jogos.
+/// Sozinho, este erro não prova que a conta é privada.
+pub fn is_private_error(e: &AppError) -> bool {
+    matches!(e, AppError::Api(m) if m == PRIVATE_MSG)
 }
 const NOT_FOUND_MSG: &str = "perfil Steam não encontrado";
 

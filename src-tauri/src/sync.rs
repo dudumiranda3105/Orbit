@@ -4,7 +4,7 @@ use crate::{
     merge::attach,
     sources::{
         epic, folders as scan, gog,
-        steam_api::{is_fatal_sync_error, SteamApi, SteamPublic, RATE_LIMITED_MSG},
+        steam_api::{is_fatal_sync_error, is_private_error, SteamApi, SteamPublic, RATE_LIMITED_MSG},
         steam_local,
     },
     AppError, AppResult,
@@ -703,8 +703,12 @@ async fn sync_owned(
         }
     }
     progress(report("steam", 0, queue.len()));
+    // Só vale como conta privada se, na sincronização completa, nenhum jogo puder ser lido.
+    let mut private_error = None;
+    let mut any_read = false;
     for (i, &(game, appid)) in queue.iter().enumerate() {
         let one = async {
+            let mut read = false;
             let schema = api.schema(appid).await?;
             if !schema.is_empty() {
                 ach::upsert_schema(&d.db, game, &schema)?;
@@ -720,7 +724,9 @@ async fn sync_owned(
                     }
                     tx.commit()?;
                 }
-                for a in api.player_achievements(user, appid).await? {
+                let unlocks = api.player_achievements(user, appid).await?;
+                read = true;
+                for a in unlocks {
                     if let Some(at) = a.unlocked_at {
                         let at = if at > 0 {
                             at
@@ -732,17 +738,24 @@ async fn sync_owned(
                     }
                 }
             }
-            AppResult::Ok(())
+            AppResult::Ok(read)
         };
         match one.await {
-            Ok(()) => {}
+            Ok(read) => any_read |= read,
             Err(e) if is_fatal_sync_error(&e) => return Err(e),
+            Err(e) if is_private_error(&e) => {
+                eprintln!("sincronização Steam: jogo {appid} ignorado: {e}");
+                private_error = Some(e);
+            }
             // Um jogo com problema não derruba a biblioteca inteira.
             Err(e) => eprintln!("sincronização Steam: jogo {appid} ignorado: {e}"),
         }
         progress(report("steam", i + 1, queue.len()));
     }
-    Ok(())
+    match private_error {
+        Some(e) if !any_read && matches!(scope, SteamSyncScope::Full) => Err(e),
+        _ => Ok(()),
+    }
 }
 
 #[cfg(test)]
@@ -1369,8 +1382,7 @@ mod tests {
     async fn regression_owned_stops_on_account_errors() {
         for (status,body,message) in [
             (429,"","limitou"),
-            (403,"Forbidden","chave da Steam recusada"),
-            (403,r#"{"playerstats":{"error":"Profile is not public"}}"#,"privados")
+            (403,"Forbidden","chave da Steam recusada")
         ] {
             let server=httpmock::MockServer::start_async().await;
             server.mock_async(|w,t|{w.path("/IPlayerService/GetOwnedGames/v1");
@@ -1383,5 +1395,59 @@ mod tests {
             assert!(error.to_string().contains(message),"{error}");
             later.assert_calls_async(0).await;
         }
+    }
+    /// Dois jogos com conquistas; `private` lista os appids que a Steam recusa.
+    async fn owned_with_private(private: &[&str], scope: SteamSyncScope) -> (AppResult<()>, i64) {
+        let server = httpmock::MockServer::start_async().await;
+        server.mock_async(|w, t| {
+            w.path("/IPlayerService/GetOwnedGames/v1");
+            t.status(200).body(r#"{"response":{"games":[{"appid":1,"name":"A","playtime_forever":10,"rtime_last_played":500},{"appid":2,"name":"B","playtime_forever":20}]}}"#);
+        }).await;
+        server.mock_async(|w, t| {
+            w.path("/ISteamUserStats/GetSchemaForGame/v2");
+            t.status(200).body(r#"{"game":{"availableGameStats":{"achievements":[{"name":"ACH","displayName":"Conquista"}]}}}"#);
+        }).await;
+        server.mock_async(|w, t| {
+            w.path("/ISteamUserStats/GetGlobalAchievementPercentagesForApp/v2");
+            t.status(200).body("{}");
+        }).await;
+        for app in ["1", "2"] {
+            let refused = private.contains(&app);
+            server.mock_async(|w, t| {
+                w.path("/ISteamUserStats/GetPlayerAchievements/v1").query_param("appid", app);
+                if refused {
+                    t.status(403).body(r#"{"playerstats":{"error":"Profile is not public","success":false}}"#);
+                } else {
+                    t.status(200).body(r#"{"playerstats":{"success":true,"achievements":[{"apiname":"ACH","achieved":1,"unlocktime":100}]}}"#);
+                }
+            }).await;
+        }
+        let d = SyncDeps {
+            db: Arc::new(Db::open_in_memory().unwrap()),
+            steam: Some(SteamApi::new(&server.base_url(), "test".into())),
+            steam_id: Some("1".into()),
+            paths: StorePaths::default(),
+        };
+        let result = steam_library(&d, scope, |_| {}).await;
+        let unlocks = d.db.conn().query_row("SELECT count(*) FROM unlocks", [], |r| r.get(0)).unwrap();
+        (result, unlocks)
+    }
+    #[tokio::test]
+    async fn one_private_game_does_not_stop_the_library() {
+        let (result, unlocks) = owned_with_private(&["1"], SteamSyncScope::Full).await;
+        result.unwrap();
+        assert_eq!(unlocks, 1);
+    }
+    #[tokio::test]
+    async fn library_with_only_private_games_reports_private_profile() {
+        let (result, unlocks) = owned_with_private(&["1", "2"], SteamSyncScope::Full).await;
+        assert!(result.unwrap_err().to_string().contains("privados"));
+        assert_eq!(unlocks, 0);
+    }
+    #[tokio::test]
+    async fn recent_private_game_does_not_blame_the_account() {
+        let (result, unlocks) = owned_with_private(&["1"], SteamSyncScope::RecentSince(400)).await;
+        result.unwrap();
+        assert_eq!(unlocks, 0);
     }
 }
