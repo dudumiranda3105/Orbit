@@ -22,6 +22,22 @@ WHERE t.game_id=?1 AND (s.kind IS NULL OR s.kind!='steam')",
     )?)
 }
 
+/// Os mesmos minutos de `minutes`, de todos os jogos numa consulta só.
+pub fn minutes_all(db: &Db) -> AppResult<std::collections::HashMap<i64, i64>> {
+    let conn = db.conn();
+    let mut st = conn.prepare(
+        "SELECT g.id, COALESCE(p.minutes,0) + COALESCE(x.secs,0)/60 FROM games g
+         LEFT JOIN steam_playtime p ON p.game_id=g.id
+         LEFT JOIN (SELECT t.game_id, sum(t.ended_at-t.started_at) secs FROM sessions t
+           LEFT JOIN sources s ON t.source_id=s.id
+           WHERE s.kind IS NULL OR s.kind!='steam' GROUP BY t.game_id) x ON x.game_id=g.id",
+    )?;
+    let rows = st
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    Ok(rows)
+}
+
 #[derive(Debug, Clone)]
 pub struct NewSource {
     /// Quando informado, a fonte entra nesse jogo em vez de criar um novo.
@@ -77,6 +93,8 @@ pub struct GameRow {
     pub rating: Option<i64>,
     pub favorite_rank: Option<i64>,
     pub created_at: i64,
+    /// Endereço completo do ícone.
+    pub icon: Option<String>,
 }
 
 /// `None` não mexe no campo; `Some(None)` limpa o campo.
@@ -107,7 +125,7 @@ pub struct SourceRow {
     pub steam_origin: String,
 }
 
-const GAME_COLS: &str = "id, name, norm_name, steam_appid, cover, hero, logo, hidden, finished, rating, favorite_rank, created_at";
+const GAME_COLS: &str = "id, name, norm_name, steam_appid, cover, hero, logo, hidden, finished, rating, favorite_rank, created_at, icon";
 
 fn game_row(r: &Row) -> rusqlite::Result<GameRow> {
     Ok(GameRow {
@@ -123,6 +141,7 @@ fn game_row(r: &Row) -> rusqlite::Result<GameRow> {
         rating: r.get(9)?,
         favorite_rank: r.get(10)?,
         created_at: r.get(11)?,
+        icon: r.get(12)?,
     })
 }
 
@@ -220,7 +239,11 @@ pub fn update(db: &Db, id: i64, p: &GamePatch) -> AppResult<()> {
         put("name = ?", n.clone().into());
         put("norm_name = ?", norm_name(n).into());
     }
-    if let Some(v) = p.steam_appid { put("steam_appid = ?", v.into()); }
+    if let Some(v) = p.steam_appid {
+        put("steam_appid = ?", v.into());
+        // O ícone é do appid antigo. No SQLite, o lado direito ainda vê o valor de antes.
+        put("icon = CASE WHEN steam_appid IS ? THEN icon END", v.into());
+    }
     if let Some(v) = &p.cover { put("cover = ?", v.clone().into()); }
     if let Some(v) = &p.hero { put("hero = ?", v.clone().into()); }
     if let Some(v) = &p.logo { put("logo = ?", v.clone().into()); }
@@ -283,6 +306,32 @@ pub fn source_kinds(source: &SourceRow) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn minutes_all_matches_minutes_per_game() {
+        let db = Db::open_in_memory().unwrap();
+        upsert_source(&db, &NewSource::new("steam", "1", "A")).unwrap();
+        upsert_source(&db, &NewSource::new("gog", "3", "B")).unwrap();
+        let (both, idle) = (game_id(&db, "A"), game_id(&db, "B"));
+        let mut emu = NewSource::new("emu", "2", "A");
+        emu.game_id = Some(both);
+        upsert_source(&db, &emu).unwrap();
+        db.conn()
+            .execute_batch(&format!(
+                "INSERT INTO steam_playtime VALUES ({both}, 100, 1);
+                 INSERT INTO sessions(game_id, source_id, started_at, ended_at)
+                   SELECT {both}, id, 0, 600 FROM sources WHERE kind = 'steam';
+                 INSERT INTO sessions(game_id, source_id, started_at, ended_at)
+                   SELECT {both}, id, 0, 1200 FROM sources WHERE kind = 'emu';"
+            ))
+            .unwrap();
+        let all = minutes_all(&db).unwrap();
+        // 100 da Steam + 20 do emulador; a sessão da Steam não conta de novo
+        assert_eq!(all[&both], 120);
+        for game in [both, idle] {
+            assert_eq!(all[&game], minutes(&db, game).unwrap());
+        }
+    }
 
     pub fn game_id(db: &Db, name: &str) -> i64 {
         list(db, &GameFilter { include_hidden: true, ..Default::default() })
@@ -429,6 +478,22 @@ mod tests {
         let g = get(&db, a).unwrap();
         assert_eq!(g.rating, Some(4));
         assert_eq!(g.cover.as_deref(), Some("novo.png"));
+    }
+
+    #[test]
+    fn update_clears_the_icon_only_when_the_appid_changes() {
+        let db = Db::open_in_memory().unwrap();
+        upsert_source(&db, &NewSource::new("steam", "1", "A")).unwrap();
+        let a = game_id(&db, "A");
+        db.conn().execute("UPDATE games SET steam_appid = 10, icon = 'i.ico'", []).unwrap();
+        let patch = |appid| GamePatch { steam_appid: Some(appid), ..Default::default() };
+        update(&db, a, &patch(Some(10))).unwrap();
+        assert_eq!(get(&db, a).unwrap().icon.as_deref(), Some("i.ico"));
+        update(&db, a, &patch(Some(20))).unwrap();
+        assert_eq!(get(&db, a).unwrap().icon, None);
+        db.conn().execute("UPDATE games SET icon = 'i.ico'", []).unwrap();
+        update(&db, a, &patch(None)).unwrap();
+        assert_eq!(get(&db, a).unwrap().icon, None);
     }
 
     #[test]

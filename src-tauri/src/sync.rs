@@ -2,11 +2,14 @@ use crate::{
     db::{achievements as ach, folders, games::NewSource, settings, Db},
     emu,
     merge::attach,
+    orbit_games,
     sources::{
         epic, folders as scan, gog,
+        steam_cache::CatalogApp,
         steam_api::{is_fatal_sync_error, is_private_error, SteamApi, SteamPublic, RATE_LIMITED_MSG},
         steam_local,
     },
+    tracker::normalized,
     AppError, AppResult,
 };
 use rusqlite::{params, OptionalExtension};
@@ -35,6 +38,39 @@ pub struct SyncProgress {
     pub total: u32,
     pub error: Option<String>,
 }
+/// A barra da tela some em qualquer `idle`: com a Steam e o RetroAchievements juntos, só o
+/// último a terminar pode mandá-lo.
+pub struct SyncBar(std::sync::Mutex<(u32, Option<String>)>);
+pub static BAR: SyncBar = SyncBar::new();
+impl SyncBar {
+    pub const fn new() -> Self {
+        SyncBar(std::sync::Mutex::new((0, None)))
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, (u32, Option<String>)> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn start(&self) {
+        self.state().0 += 1;
+    }
+
+    /// Passa o andamento; o `idle` do meio do caminho fica de fora.
+    pub fn step(&self, p: SyncProgress) -> Option<SyncProgress> {
+        (p.phase != "idle").then_some(p)
+    }
+
+    /// O `idle` final, com o primeiro erro, quando não sobra ninguém.
+    pub fn finish(&self, error: Option<String>) -> Option<SyncProgress> {
+        let mut state = self.state();
+        state.0 = state.0.saturating_sub(1);
+        if state.1.is_none() {
+            state.1 = error;
+        }
+        (state.0 == 0).then(|| SyncProgress { error: state.1.take(), ..report("idle", 0, 0) })
+    }
+}
+
 fn report(phase: &'static str, done: usize, total: usize) -> SyncProgress {
     SyncProgress {
         phase,
@@ -78,6 +114,37 @@ fn steam_source(
     Ok(attach(db, s, name, Some(id))?.0)
 }
 
+/// Jogos que uma remoção não pode levar: instalados ou com conquista ganha, sessão, tempo jogado,
+/// nota, favorito, zerado, oculto ou capa escolhida à mão.
+fn kept_games(conn: &rusqlite::Connection) -> AppResult<Vec<i64>> {
+    let mut st = conn.prepare(
+        "SELECT g.id, g.steam_appid, g.cover, c.value,
+           g.hidden OR g.finished OR g.rating IS NOT NULL OR g.favorite_rank IS NOT NULL
+           OR EXISTS(SELECT 1 FROM sources WHERE game_id=g.id AND (installed=1 OR exe_user=1))
+           OR EXISTS(SELECT 1 FROM sessions WHERE game_id=g.id)
+           OR EXISTS(SELECT 1 FROM steam_playtime WHERE game_id=g.id AND minutes>0)
+           OR EXISTS(SELECT 1 FROM steam_deltas WHERE game_id=g.id AND minutes>0)
+           OR EXISTS(SELECT 1 FROM achievements a JOIN unlocks u ON u.achievement_id=a.id WHERE a.game_id=g.id)
+         FROM games g LEFT JOIN settings c ON c.key='autoCover:'||g.id",
+    )?;
+    let rows = st.query_map([], |r| {
+        let appid: Option<i64> = r.get(1)?;
+        let cover: Option<String> = r.get(2)?;
+        let auto: Option<String> = r.get(3)?;
+        let auto: Option<String> = auto.and_then(|v| serde_json::from_str(&v).ok());
+        // A arte copiada da Steam e a que o Orbit pôs sozinho não contam.
+        let chosen = cover.is_some_and(|c| {
+            let cached = appid.is_some_and(|id| {
+                Path::new(&c).file_name().is_some_and(|f| f.to_string_lossy().starts_with(&format!("steam-{id}-")))
+            });
+            !cached && auto.as_ref() != Some(&c)
+        });
+        Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(4)? || chosen))
+    })?;
+    let rows = rows.collect::<Result<Vec<_>, _>>()?;
+    Ok(rows.into_iter().filter_map(|(id, kept)| kept.then_some(id)).collect())
+}
+
 fn remove_steam_appids(db: &Db, appids: &HashSet<u32>) -> AppResult<()> {
     if appids.is_empty() {
         return Ok(());
@@ -85,29 +152,39 @@ fn remove_steam_appids(db: &Db, appids: &HashSet<u32>) -> AppResult<()> {
     let mut conn = db.conn();
     let tx = conn.transaction()?;
     let placeholders = vec!["?"; appids.len()].join(",");
-    tx.execute(
-        &format!(
-            "DELETE FROM sources WHERE kind='steam' AND store_id IN ({placeholders})"
-        ),
-        rusqlite::params_from_iter(appids.iter().map(u32::to_string)),
-    )?;
-    tx.execute(
-        "DELETE FROM games WHERE NOT EXISTS(
-           SELECT 1 FROM sources WHERE sources.game_id=games.id
-         )",
-        [],
-    )?;
+    // Jogo instalado ou com algo da pessoa fica como está, com a origem.
+    let removed = format!(
+        "FROM sources WHERE kind='steam' AND store_id IN ({placeholders})
+         AND game_id NOT IN (SELECT value FROM json_each(?))"
+    );
+    let kept = serde_json::json!(kept_games(&tx)?).to_string();
+    let ids = || {
+        rusqlite::params_from_iter(appids.iter().map(u32::to_string).chain([kept.clone()]))
+    };
+    // Só sai quem perdeu uma origem agora: um jogo que já estava sem nenhuma fica.
+    let lost = tx
+        .prepare(&format!("SELECT DISTINCT game_id {removed}"))?
+        .query_map(ids(), |r| r.get::<_, i64>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    tx.execute(&format!("DELETE {removed}"), ids())?;
+    for game in lost {
+        let left: i64 = tx.query_row("SELECT count(*) FROM sources WHERE game_id=?", [game], |r| r.get(0))?;
+        if left == 0 {
+            crate::merge::forget_game(&tx, game)?;
+            tx.execute("DELETE FROM games WHERE id=?", [game])?;
+        }
+    }
     tx.commit()?;
     Ok(())
 }
 /// Marca como não instaladas as origens `kind` que o scan não viu (jogo apagado do disco).
 /// `in_scope` limita às origens de lojas/pastas que foram lidas com sucesso.
-fn mark_missing(
+pub(crate) fn mark_missing(
     db: &Db,
     kind: &str,
     seen: &HashSet<String>,
     in_scope: impl Fn(&str) -> bool,
-) -> AppResult<()> {
+) -> AppResult<usize> {
     let conn = db.conn();
     let mut st = conn.prepare("SELECT id, store_id FROM sources WHERE kind=?1 AND installed=1")?;
     let gone: Vec<i64> = st
@@ -117,17 +194,17 @@ fn mark_missing(
         .filter(|(_, store)| in_scope(store) && !seen.contains(store))
         .map(|(id, _)| id)
         .collect();
-    for id in gone {
+    for &id in &gone {
         conn.execute("UPDATE sources SET installed=0 WHERE id=?1", [id])?;
     }
-    Ok(())
+    Ok(gone.len())
 }
 pub fn stores(d: &SyncDeps, progress: impl Fn(SyncProgress)) -> AppResult<()> {
     // Uma loja com erro não impede as outras; o primeiro erro é devolvido no fim.
     let mut first_error: Option<AppError> = None;
     let mut note = |r: AppResult<()>| {
         if let Err(e) = r {
-            eprintln!("sincronização local: {e}");
+            log_error!("sincronização local: {e}");
             first_error.get_or_insert(e);
         }
     };
@@ -177,44 +254,94 @@ pub fn stores(d: &SyncDeps, progress: impl Fn(SyncProgress)) -> AppResult<()> {
             Vec::new()
         }
     };
+    // Na OrbitGames, pasta nova só entra pelo observador, depois de parar de mudar.
+    let orbit = match orbit_games::current(&d.db) {
+        Ok(folder) => folder,
+        Err(e) => {
+            note(Err(e));
+            None
+        }
+    };
     for (i, f) in roots.iter().enumerate() {
         progress(report("folders", i, roots.len()));
-        note(sync_games_folder(d, Path::new(&f.path)));
+        note(sync_games_folder(d, Path::new(&f.path), orbit.as_ref()));
         progress(report("folders", i + 1, roots.len()));
     }
     let result = first_error.map_or(Ok(()), Err);
     finish(progress, result)
 }
-fn sync_games_folder(d: &SyncDeps, root: &Path) -> AppResult<()> {
+fn sync_games_folder(d: &SyncDeps, root: &Path, orbit: Option<&folders::FolderRow>) -> AppResult<()> {
     let found = scan::scan_games_folder(root)?;
     let mut seen = HashSet::new();
-    for g in found {
-        seen.insert(path(&g.dir));
-        let saves = emu::find_near_game(&g.dir);
-        let (app, schema) = emu::local_schema(&g.dir).unwrap_or_default();
-        let app = app.or_else(|| saves.first().map(|s| s.appid));
-        let mut s = NewSource::new("folder", &path(&g.dir), &g.suggested_name);
-        s.install_dir = Some(path(&g.dir));
-        s.exe_path = g.exe.as_deref().map(path);
-        let (game, _) = attach(&d.db, s, &g.suggested_name, app)?;
-        emu::store_schema(&d.db, game, app, &schema)?;
-        for save in saves {
-            let key = format!("{}:{}", save.emulator.label(), save.appid);
-            let src = NewSource::new("emu", &key, &g.suggested_name);
-            let (target, _) = attach(&d.db, src, &g.suggested_name, Some(save.appid))?;
-            if let Ok(unlocks) = emu::read_unlocks(&save) {
-                for u in unlocks {
-                    if u.unlocked_at > 0 {
-                        import_unlock(&d.db, target, &u.api_name, u.unlocked_at, "emu")?;
-                    }
-                }
+    let is_orbit =
+        |dir: &Path| orbit.is_some_and(|f| emu::places::same(&f.path, &path(dir)));
+    let only_known = is_orbit(root);
+    let orbit_dir = orbit.map(|f| normalized(Path::new(&f.path)));
+    for mut g in found {
+        // A própria OrbitGames dentro de outra pasta de jogos não é um jogo.
+        if is_orbit(&g.dir) {
+            continue;
+        }
+        // A pasta em volta dela só é um jogo se tiver um exe próprio, fora da OrbitGames.
+        if let Some(inner) = orbit_dir.as_deref().filter(|o| o.starts_with(normalized(&g.dir))) {
+            g.exe = scan::pick_main_exe_except(&g.dir, Some(inner));
+            if g.exe.is_none() {
+                continue;
             }
         }
+        seen.insert(path(&g.dir));
+        // Pasta nova, ou que voltou, fica com o observador, que espera ela parar de mudar.
+        if only_known && orbit_games::installed(&d.db, &path(&g.dir))? != Some(true) {
+            continue;
+        }
+        let inner = orbit_dir.as_deref().filter(|o| o.starts_with(normalized(&g.dir)));
+        import_game_dir(&d.db, &g, inner)?;
     }
     let prefix = path(root);
     // Só as subpastas diretas desta raiz: jogos de uma raiz aninhada pertencem a ela.
     let root = Path::new(&prefix);
-    mark_missing(&d.db, "folder", &seen, |store| Path::new(store).parent() == Some(root))
+    mark_missing(&d.db, "folder", &seen, |store| Path::new(store).parent() == Some(root))?;
+    Ok(())
+}
+/// Cadastra uma subpasta de jogos, com o que houver de conquistas nela. Devolve o id do jogo.
+/// `except` é a OrbitGames dentro da pasta: o que está nela é dos jogos de lá.
+pub(crate) fn import_game_dir(db: &Db, g: &scan::FolderGame, except: Option<&Path>) -> AppResult<i64> {
+    // Também lê saves: o dono deles não muda no meio.
+    let _turn = crate::watcher::hold_scans();
+    let mut saves = emu::find_near_game(&g.dir);
+    if let Some(inner) = except {
+        saves.retain(|s| !normalized(&s.file).starts_with(inner));
+    }
+    let schema = emu::local_schema(&g.dir).map(|(_, rows)| rows).unwrap_or_default();
+    let app = scan::find_appid_except(&g.dir, except)
+        .or_else(|| saves.iter().map(|s| s.appid).find(|&id| id != 0 && id != 480));
+    let mut s = NewSource::new("folder", &path(&g.dir), &g.suggested_name);
+    s.install_dir = Some(path(&g.dir));
+    s.exe_path = g.exe.as_deref().map(path);
+    let (game, _) = attach(db, s, &g.suggested_name, app)?;
+    emu::store_schema(db, game, app, &schema)?;
+    for save in saves {
+        let (target, _) = crate::merge::attach_save(
+            db,
+            save.emulator.label(),
+            save.appid,
+            &save.file,
+            &g.suggested_name,
+        )?;
+        // De um número trocado, só o que existe na lista nova.
+        let old = crate::merge::is_replaced(db, target, save.appid)?;
+        if let Ok(unlocks) = emu::read_unlocks(&save) {
+            for u in unlocks {
+                if old && !crate::merge::has_achievement(db, target, &u.api_name)? {
+                    continue;
+                }
+                if u.unlocked_at > 0 {
+                    import_unlock(db, target, &u.api_name, u.unlocked_at, "emu")?;
+                }
+            }
+        }
+    }
+    Ok(game)
 }
 
 pub(crate) fn import_family_collection(d: &SyncDeps, dir: &Path, user: &str) -> AppResult<()> {
@@ -241,7 +368,7 @@ pub(crate) fn import_family_collection(d: &SyncDeps, dir: &Path, user: &str) -> 
     }
     for (key, (game, old)) in &existing {
         let Ok(app) = key.parse::<u32>() else { continue };
-        if let Some(title) = catalog.get(&app) {
+        if let Some(title) = catalog.get(&app).map(|c| &c.name) {
             if old != title && (old == &format!("Steam App {app}") || steam_cache::schema_alias(dir,app).as_ref() == Some(old)) {
                 d.db.conn().execute("UPDATE games SET name=?,norm_name=? WHERE id=? AND name=?",
                     params![title,crate::db::games::norm_name(title),game,old])?;
@@ -250,7 +377,7 @@ pub(crate) fn import_family_collection(d: &SyncDeps, dir: &Path, user: &str) -> 
     }
     for app in ids {
         let installed = local.get(&app);
-        let title = catalog.get(&app).cloned().or_else(|| installed.map(|g| g.name.clone()))
+        let title = catalog.get(&app).map(|c| c.name.clone()).or_else(|| installed.map(|g| g.name.clone()))
             .unwrap_or_else(|| format!("Steam App {app}"));
         let game = match existing.get(&app.to_string()) {
             Some((id,_)) if !family.contains(&app) => *id,
@@ -270,6 +397,32 @@ pub(crate) fn import_family_collection(d: &SyncDeps, dir: &Path, user: &str) -> 
         }
     }
     seed_local_family_owners(&d.db, dir, &local_owners)?;
+    // Ícone é enfeite: sem ele, a sincronização segue.
+    if let Err(e) = store_icons(&d.db, &catalog) {
+        log_error!("ícones da Steam não salvos: {e}");
+    }
+    Ok(())
+}
+
+/// Grava o endereço do ícone dos jogos que o catálogo da Steam conhece; sem ícone lá, fica o que havia.
+fn store_icons(db: &Db, catalog: &HashMap<u32, CatalogApp>) -> AppResult<()> {
+    let mut conn = db.conn();
+    let tx = conn.transaction()?;
+    let apps = tx
+        .prepare("SELECT DISTINCT steam_appid FROM games WHERE steam_appid IS NOT NULL")?
+        .query_map([], |r| r.get::<_, i64>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    {
+        let mut update =
+            tx.prepare("UPDATE games SET icon=?1 WHERE steam_appid=?2 AND icon IS NOT ?1")?;
+        for app in apps {
+            let Ok(app) = u32::try_from(app) else { continue };
+            if let Some(hash) = catalog.get(&app).and_then(|c| c.icon.as_deref()) {
+                update.execute(params![format!("{}{app}/{hash}.ico", ach::STEAM_ICON_BASE), app])?;
+            }
+        }
+    }
+    tx.commit()?;
     Ok(())
 }
 
@@ -314,14 +467,22 @@ pub(crate) fn cached_achievements(db: &Db, dir: &Path, user: &str) -> AppResult<
         let Some(rows) = crate::sources::steam_cache::load(dir, user, app) else { continue };
         if rows.is_empty() { continue; }
         let known = ach::for_game(db, game)?.into_iter()
-            .map(|a| (a.api_name.to_ascii_lowercase(), a.unlocked_at))
+            .map(|a| {
+                let steam = a.origins.iter().find(|o| o.origin == "steam").map(|o| o.unlocked_at);
+                (a.api_name.to_ascii_lowercase(), steam)
+            })
             .collect::<HashMap<_, _>>();
         let missing = rows.iter().filter(|(a, _)| !known.contains_key(&a.api_name.to_ascii_lowercase()))
             .map(|(a, _)| a.clone()).collect::<Vec<_>>();
         if !missing.is_empty() { ach::upsert_schema(db, game, &missing)?; }
         for (a, time) in rows {
             if let Some(at) = time {
-                if known.get(&a.api_name.to_ascii_lowercase()).copied().flatten().is_none_or(|old| at < old) {
+                // Data 0 é desconhecida: não troca uma real, e uma real a substitui.
+                let news = match known.get(&a.api_name.to_ascii_lowercase()).copied().flatten() {
+                    None => true,
+                    Some(old) => at > 0 && (old == 0 || at < old),
+                };
+                if news {
                     import_unlock(db, game, &a.api_name, at, "steam")?;
                 }
             }
@@ -472,6 +633,9 @@ async fn sync_public(
 
     progress(report("steam", 0, queue.len()));
     for (i, &(game, appid)) in queue.iter().enumerate() {
+        if crate::commands::steam_skipped(&d.db)? {
+            return Ok(());
+        }
         let local_mins = local_of(appid);
         let stats = match public.game_stats(user, appid).await {
             Ok(stats) => stats,
@@ -484,7 +648,7 @@ async fn sync_public(
             }
             Err(e) => {
                 // Um jogo com problema não derruba os outros.
-                eprintln!("sincronização pública: jogo {appid} ignorado: {e}");
+                log_error!("sincronização pública: jogo {appid} ignorado: {e}");
                 keep_playtime(&d.db, game, local_mins)?;
                 progress(report("steam", i + 1, queue.len()));
                 continue;
@@ -514,13 +678,7 @@ async fn sync_public(
             }
             for a in stats.unlocks {
                 if let Some(at) = a.unlocked_at {
-                    let at = if at > 0 {
-                        at
-                    } else {
-                        d.db.conn()
-                            .query_row("SELECT unixepoch()", [], |row| row.get(0))?
-                    };
-                    import_unlock(&d.db, game, &a.api_name, at, "steam")?;
+                    import_unlock(&d.db, game, &a.api_name, at.max(0), "steam")?;
                 }
             }
         }
@@ -537,6 +695,9 @@ async fn sync_owned(
         return Err(AppError::Api("Steam não configurada".into()));
     };
     let mut owned = api.owned_games(user).await?;
+    if crate::commands::steam_skipped(&d.db)? {
+        return Ok(());
+    }
     let mut owner_map: HashMap<u32, HashSet<String>> = HashMap::new();
     let mut family_group = d
         .paths
@@ -565,7 +726,7 @@ async fn sync_owned(
             }
             Err(AppError::Api(msg)) if msg == RATE_LIMITED_MSG => return Err(AppError::Api(msg)),
             Err(_) => {
-                eprintln!("Steam Família indisponível. Mantendo os jogos locais e compartilhados já importados.");
+                log_error!("Steam Família indisponível. Mantendo os jogos locais e compartilhados já importados.");
                 vec![]
             }
         },
@@ -603,7 +764,7 @@ async fn sync_owned(
             let time = times.get(&appid);
             let game = crate::sources::steam_api::OwnedGame {
                 appid,
-                name: catalog.get(&appid).cloned().unwrap_or_else(|| format!("Steam App {appid}")),
+                name: catalog.get(&appid).map(|c| c.name.clone()).unwrap_or_else(|| format!("Steam App {appid}")),
                 playtime_minutes: time.map_or(0, |t| t.playtime_minutes),
                 last_played: time.and_then(|t| t.last_played),
             };
@@ -620,8 +781,22 @@ async fn sync_owned(
     family.extend(local_family);
     removed.extend(api.filter_games(&mut owned).await);
     removed.extend([431960, 1905180]);
-    remove_steam_appids(&d.db, &removed)?;
+    // A família demora: a pessoa pode ter desistido da conta enquanto ela vinha.
+    if crate::commands::steam_skipped(&d.db)? {
+        return Ok(());
+    }
     let local = installed(d)?;
+    // Desinstalar não passa por aqui para o que sai da lista: confere nos manifestos.
+    if d.paths.steam_dir.as_ref().is_some_and(|p| p.exists()) {
+        for &appid in &removed {
+            d.db.conn().execute(
+                // Executável escolhido à mão não vira desinstalado.
+                "UPDATE sources SET installed=?1 WHERE kind='steam' AND store_id=?2 AND (?1 OR exe_user=0)",
+                rusqlite::params![local.contains_key(&appid), appid.to_string()],
+            )?;
+        }
+    }
+    remove_steam_appids(&d.db, &removed)?;
     let mut queue = Vec::new();
     let mut owned_ids = HashSet::new();
     for g in owned
@@ -707,6 +882,9 @@ async fn sync_owned(
     let mut private_error = None;
     let mut any_read = false;
     for (i, &(game, appid)) in queue.iter().enumerate() {
+        if crate::commands::steam_skipped(&d.db)? {
+            return Ok(());
+        }
         let one = async {
             let mut read = false;
             let schema = api.schema(appid).await?;
@@ -728,13 +906,7 @@ async fn sync_owned(
                 read = true;
                 for a in unlocks {
                     if let Some(at) = a.unlocked_at {
-                        let at = if at > 0 {
-                            at
-                        } else {
-                            d.db.conn()
-                                .query_row("SELECT unixepoch()", [], |row| row.get(0))?
-                        };
-                        import_unlock(&d.db, game, &a.api_name, at, "steam")?;
+                        import_unlock(&d.db, game, &a.api_name, at.max(0), "steam")?;
                     }
                 }
             }
@@ -744,11 +916,11 @@ async fn sync_owned(
             Ok(read) => any_read |= read,
             Err(e) if is_fatal_sync_error(&e) => return Err(e),
             Err(e) if is_private_error(&e) => {
-                eprintln!("sincronização Steam: jogo {appid} ignorado: {e}");
+                log_error!("sincronização Steam: jogo {appid} ignorado: {e}");
                 private_error = Some(e);
             }
             // Um jogo com problema não derruba a biblioteca inteira.
-            Err(e) => eprintln!("sincronização Steam: jogo {appid} ignorado: {e}"),
+            Err(e) => log_error!("sincronização Steam: jogo {appid} ignorado: {e}"),
         }
         progress(report("steam", i + 1, queue.len()));
     }
@@ -761,6 +933,24 @@ async fn sync_owned(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bar_ends_only_when_the_last_round_ends() {
+        for steam_first in [true, false] {
+            let bar = SyncBar::new();
+            bar.start();
+            bar.start();
+            assert!(bar.step(report("idle", 0, 0)).is_none());
+            assert_eq!(bar.step(report("retro", 1, 2)).unwrap().phase, "retro");
+            let errors = if steam_first { [Some("x".to_string()), None] } else { [None, Some("x".to_string())] };
+            let [first, last] = errors;
+            assert!(bar.finish(first).is_none());
+            let idle = bar.finish(last).unwrap();
+            assert_eq!((idle.phase, idle.error.as_deref()), ("idle", Some("x")));
+            bar.start();
+            assert_eq!(bar.finish(None).unwrap().error, None);
+        }
+    }
     use crate::db::games;
     fn setup() -> (Db, i64) {
         let db = Db::open_in_memory().unwrap();
@@ -768,6 +958,366 @@ mod tests {
         playtime(&db, id, 60).unwrap();
         (db, id)
     }
+    /// Bloco KeyValues binário (o formato do cache da Steam).
+    fn kv_object(key: &str, fields: &[Vec<u8>]) -> Vec<u8> {
+        [&[0u8][..], key.as_bytes(), &[0], &fields.concat(), &[8]].concat()
+    }
+
+    /// Um jogo criado pelo observador a partir de um save fora de qualquer pasta de jogo.
+    struct Outside {
+        tmp: tempfile::TempDir,
+        db: Arc<Db>,
+    }
+    impl Outside {
+        fn new() -> Self {
+            Self { tmp: tempfile::tempdir().unwrap(), db: Arc::new(Db::open_in_memory().unwrap()) }
+        }
+        fn root(&self) -> PathBuf {
+            self.tmp.path().join("AppData")
+        }
+        fn save(&self, appid: u32, keys: &[&str]) {
+            let body: Vec<_> = keys.iter().map(|k| format!(r#""{k}":{{"earned":true,"earned_time":100}}"#)).collect();
+            let dir = self.root().join(appid.to_string());
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("achievements.json"), format!("{{{}}}", body.join(","))).unwrap();
+        }
+        fn scan(&self) {
+            crate::watcher::scan_achievement_folder(&self.db, &self.root(), false, 0).unwrap();
+        }
+        fn count(&self, sql: &str) -> i64 {
+            self.db.conn().query_row(sql, [], |r| r.get(0)).unwrap()
+        }
+        fn kept(&self) -> (i64, i64) {
+            (self.count("SELECT count(*) FROM unlocks"), self.count("SELECT count(*) FROM sessions"))
+        }
+        /// Releitura, duas sincronizações e a limpeza da Steam: nada se perde nem fica sem origem.
+        fn settle(&self) {
+            let before = self.kept();
+            let watcher = crate::watcher::AchievementWatcher::start(self.db.clone(), vec![self.root()], |_| {});
+            watcher.rescan_job()();
+            self.scan();
+            let d = SyncDeps { db: self.db.clone(), steam: None, steam_id: None, paths: StorePaths::default() };
+            stores(&d, |_| {}).unwrap();
+            stores(&d, |_| {}).unwrap();
+            self.scan();
+            remove_steam_appids(&self.db, &HashSet::from([431960])).unwrap();
+            let after = self.kept();
+            assert!(after.0 >= before.0 && after.1 >= before.1, "{before:?} {after:?}");
+            assert_eq!(self.count("SELECT count(*) FROM games g WHERE NOT EXISTS(SELECT 1 FROM sources WHERE game_id=g.id)"), 0);
+        }
+        /// O jogo do save 10, com uma sessão.
+        fn emu_game(&self) -> i64 {
+            self.save(10, &["WIN"]);
+            self.scan();
+            let id = self.count("SELECT id FROM games");
+            crate::db::sessions::insert(&self.db, id, None, 0, 100).unwrap();
+            id
+        }
+    }
+
+    #[test]
+    fn swapping_a_game_known_only_by_its_save_keeps_it_whole() {
+        let o = Outside::new();
+        let id = o.emu_game();
+        crate::merge::set_appid(&o.db, id, 20, None).unwrap();
+        o.settle();
+        o.save(10, &["WIN", "NEW"]);
+        o.settle();
+        assert_eq!(o.count("SELECT count(*) FROM games"), 1);
+        assert_eq!(games::get(&o.db, id).unwrap().steam_appid, Some(20));
+        assert_eq!(games::sources_of(&o.db, id).unwrap().len(), 1);
+        assert_eq!(o.kept(), (1, 1));
+    }
+
+    #[test]
+    fn joining_a_save_only_game_keeps_everything_in_the_one_that_stays() {
+        for kind in ["folder", "steam"] {
+            let o = Outside::new();
+            let id = o.emu_game();
+            let mut src = NewSource::new(kind, "20", "Vinte");
+            src.installed = false;
+            let (into, _) = attach(&o.db, src, "Vinte", Some(20)).unwrap();
+            // Jogo da loja não é trocado; o de save é que se junta a ele.
+            assert_eq!(crate::merge::set_appid(&o.db, id, 20, None).unwrap(), into);
+            o.settle();
+            o.save(10, &["WIN", "NEW"]);
+            o.settle();
+            assert_eq!(o.count("SELECT count(*) FROM games"), 1, "{kind}");
+            assert_eq!(games::sources_of(&o.db, into).unwrap().len(), 2, "{kind}");
+            assert_eq!(o.kept(), (1, 1), "{kind}");
+        }
+    }
+
+    #[test]
+    fn the_number_of_a_save_stays_with_the_game_through_two_swaps() {
+        let o = Outside::new();
+        let id = o.emu_game();
+        attach(&o.db, NewSource::new("manual", "m", "Meu"), "Jogo 10", None).unwrap();
+        crate::merge::set_appid(&o.db, id, 20, None).unwrap();
+        crate::merge::set_appid(&o.db, id, 30, None).unwrap();
+        o.db.conn().execute("INSERT INTO achievements(game_id,api_name,name) VALUES(?,'NEW','Nova')", [id]).unwrap();
+        o.save(10, &["WIN", "NEW"]);
+        o.settle();
+        assert_eq!(o.count("SELECT count(*) FROM games"), 1);
+        assert_eq!(o.kept(), (2, 1));
+    }
+
+    #[test]
+    fn a_number_chosen_by_mistake_belongs_to_another_game() {
+        let o = Outside::new();
+        let (id, _) = attach(&o.db, NewSource::new("manual", "m", "Meu"), "Meu", None).unwrap();
+        crate::merge::set_appid(&o.db, id, 10, None).unwrap();
+        o.save(10, &["WIN"]);
+        o.scan();
+        assert_eq!(o.count("SELECT count(*) FROM games"), 1);
+        crate::merge::set_appid(&o.db, id, 20, None).unwrap();
+        o.settle();
+        assert_eq!(o.count("SELECT count(*) FROM games WHERE steam_appid=10"), 1);
+        assert_eq!(o.count("SELECT count(*) FROM games"), 2);
+        assert_eq!(games::sources_of(&o.db, id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_last_origin_never_leaves_its_game() {
+        let o = Outside::new();
+        let (id, _) = attach(&o.db, NewSource::new("manual", "m", "Meu"), "Meu", None).unwrap();
+        crate::merge::set_appid(&o.db, id, 10, None).unwrap();
+        o.save(10, &["WIN"]);
+        o.scan();
+        o.db.conn().execute("DELETE FROM sources WHERE kind='manual'", []).unwrap();
+        crate::merge::set_appid(&o.db, id, 20, None).unwrap();
+        o.settle();
+        assert_eq!(o.count("SELECT count(*) FROM games"), 1);
+        assert_eq!(games::sources_of(&o.db, id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_confirmed_number_is_the_persons_only_when_no_file_says_it() {
+        for from_file in [true, false] {
+            let o = Outside::new();
+            let (id, _) = attach(&o.db, NewSource::new("manual", "m", "Meu"), "Meu", Some(10)).unwrap();
+            crate::merge::mark_confirmed(&o.db, id, 10, from_file).unwrap();
+            crate::merge::set_appid(&o.db, id, 20, None).unwrap();
+            o.save(10, &["WIN"]);
+            o.scan();
+            assert_eq!(o.count("SELECT count(*) FROM games"), if from_file { 1 } else { 2 });
+        }
+    }
+
+    #[test]
+    fn without_a_swap_a_save_behaves_as_before() {
+        let o = Outside::new();
+        let id = o.emu_game();
+        o.settle();
+        o.save(10, &["WIN", "NEW"]);
+        o.settle();
+        assert_eq!((o.count("SELECT count(*) FROM games"), o.kept()), (1, (2, 1)));
+        assert_eq!(games::get(&o.db, id).unwrap().steam_appid, Some(10));
+    }
+
+    #[test]
+    fn only_a_game_that_lost_its_steam_origin_now_is_removed() {
+        let db = Db::open_in_memory().unwrap();
+        let (orphan, _) = attach(&db, NewSource::new("manual", "m", "Meu"), "Meu", None).unwrap();
+        import_unlock(&db, orphan, "X", 100, "emu").unwrap();
+        crate::db::sessions::insert(&db, orphan, None, 0, 100).unwrap();
+        db.conn().execute("DELETE FROM sources", []).unwrap();
+        attach(&db, NewSource { installed: false, ..NewSource::new("steam", "7", "Sai") }, "Sai", Some(7)).unwrap();
+        remove_steam_appids(&db, &HashSet::from([7])).unwrap();
+        let count = |sql: &str| -> i64 { db.conn().query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!((count("SELECT count(*) FROM games"), count("SELECT count(*) FROM unlocks"), count("SELECT count(*) FROM sessions")), (1, 1, 1));
+    }
+
+    #[test]
+    fn a_real_date_replaces_an_unknown_one_and_never_the_reverse() {
+        let (db, game) = setup();
+        import_unlock(&db, game, "X", 0, "steam").unwrap();
+        let first = ach::for_game(&db, game).unwrap().remove(0);
+        assert!(first.unlocked_at.unwrap() > 1_700_000_000);
+        assert_eq!(first.origins[0].unlocked_at, 0);
+        import_unlock(&db, game, "X", 1000, "steam").unwrap();
+        import_unlock(&db, game, "X", 0, "steam").unwrap();
+        let after = ach::for_game(&db, game).unwrap().remove(0);
+        assert_eq!((after.unlocked_at, after.origins[0].unlocked_at), (Some(1000), 1000));
+    }
+
+    #[tokio::test]
+    async fn nothing_is_imported_after_the_steam_account_is_skipped() {
+        let server = httpmock::MockServer::start_async().await;
+        server.mock_async(|when, then| {
+            when.path("/IPlayerService/GetOwnedGames/v1");
+            then.status(200).body(r#"{"response":{"games":[{"appid":1,"name":"A","playtime_forever":90}]}}"#);
+        }).await;
+        let d = SyncDeps {
+            db: Arc::new(Db::open_in_memory().unwrap()),
+            steam: Some(SteamApi::new(&server.base_url(), "key".into())),
+            steam_id: Some("1".into()),
+            paths: StorePaths::default(),
+        };
+        settings::set(&d.db, "steamAutoPickDisabled", &true).unwrap();
+        steam_library(&d, SteamSyncScope::Full, |_| {}).await.unwrap();
+        assert!(games::list(&d.db, &Default::default()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_removed_game_leaves_no_settings_behind() {
+        let db = Db::open_in_memory().unwrap();
+        games::upsert_source(&db, &NewSource { installed: false, ..NewSource::new("steam", "7", "Sai") }).unwrap();
+        games::upsert_source(&db, &NewSource::new("steam", "8", "Fica")).unwrap();
+        crate::merge::leave_settings(&db, 1);
+        crate::merge::leave_settings(&db, 2);
+        remove_steam_appids(&db, &HashSet::from([7])).unwrap();
+        assert_eq!((crate::merge::settings_of(&db, 1), crate::merge::settings_of(&db, 2)), (0, 4));
+    }
+
+    #[tokio::test]
+    async fn an_installed_program_survives_repeated_syncs() {
+        let server = httpmock::MockServer::start_async().await;
+        server.mock_async(|when, then| {
+            when.path("/IPlayerService/GetOwnedGames/v1");
+            then.status(200).body(r#"{"response":{"games":[{"appid":431960,"name":"Wallpaper Engine","playtime_forever":0}]}}"#);
+        }).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let steam = tmp.path().join("Steam");
+        let apps = steam.join("steamapps");
+        std::fs::create_dir_all(apps.join("common").join("wp")).unwrap();
+        std::fs::write(apps.join("libraryfolders.vdf"), format!("\"libraryfolders\"{{\"0\"{{\"path\" \"{}\"}}}}", steam.display().to_string().replace('\\', "\\\\"))).unwrap();
+        let manifest = apps.join("appmanifest_431960.acf");
+        std::fs::write(&manifest, "\"AppState\"{\"appid\" \"431960\" \"name\" \"Wallpaper Engine\" \"installdir\" \"wp\"}").unwrap();
+        let d = SyncDeps {
+            db: Arc::new(Db::open_in_memory().unwrap()),
+            steam: Some(SteamApi::new_with_store(&server.base_url(), &server.base_url(), "key".into())),
+            steam_id: Some("1".into()),
+            paths: StorePaths { steam_dir: Some(steam), ..Default::default() },
+        };
+        stores(&d, |_| {}).unwrap();
+        let id: i64 = d.db.conn().query_row("SELECT id FROM games", [], |r| r.get(0)).unwrap();
+        import_unlock(&d.db, id, "X", 100, "steam").unwrap();
+        d.db.conn().execute("UPDATE games SET rating=5 WHERE id=?", [id]).unwrap();
+        let state = || -> (i64, i64, i64) {
+            d.db.conn().query_row(
+                "SELECT g.id, g.rating, (SELECT count(*) FROM unlocks) FROM games g",
+                [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap()
+        };
+        for uninstalled in [false, false, false, true] {
+            if uninstalled {
+                std::fs::remove_file(&manifest).unwrap();
+            }
+            stores(&d, |_| {}).unwrap();
+            steam_library(&d, SteamSyncScope::Full, |_| {}).await.unwrap();
+            assert_eq!(state(), (id, 5, 1), "{uninstalled}");
+        }
+        // Executável escolhido à mão não vira desinstalado, e o jogo fica.
+        d.db.conn().execute_batch("DELETE FROM achievements; UPDATE games SET rating=NULL; UPDATE sources SET exe_user=1, installed=1").unwrap();
+        steam_library(&d, SteamSyncScope::Full, |_| {}).await.unwrap();
+        assert!(games::sources_of(&d.db, id).unwrap()[0].installed);
+        d.db.conn().execute("UPDATE sources SET exe_user=0", []).unwrap();
+        // Sem nada da pessoa e desinstalado, sai, mesmo que o banco ainda diga "instalado".
+        d.db.conn().execute_batch("DELETE FROM achievements; UPDATE games SET rating=NULL").unwrap();
+        steam_library(&d, SteamSyncScope::Full, |_| {}).await.unwrap();
+        assert!(games::get(&d.db, id).is_err());
+    }
+
+    #[test]
+    fn a_removal_keeps_only_what_has_something_of_the_person() {
+        let keep = [
+            "UPDATE sources SET installed=1 WHERE game_id=ID",
+            "INSERT INTO achievements(game_id,api_name,name) VALUES(ID,'x','x'); INSERT INTO unlocks(achievement_id,unlocked_at,origin) SELECT id,1,'steam' FROM achievements WHERE game_id=ID",
+            "INSERT INTO sessions(game_id,started_at,ended_at) VALUES(ID,0,100)",
+            "INSERT INTO steam_playtime VALUES(ID,5,1)",
+            "UPDATE games SET rating=1 WHERE id=ID",
+            "UPDATE games SET favorite_rank=1 WHERE id=ID",
+            "UPDATE games SET finished=1 WHERE id=ID",
+            "UPDATE games SET hidden=1 WHERE id=ID",
+            "UPDATE games SET cover='https://capas/minha.jpg' WHERE id=ID",
+            "UPDATE sources SET exe_user=1 WHERE game_id=ID",
+        ];
+        let drop = [
+            "SELECT 1",
+            "INSERT INTO achievements(game_id,api_name,name) VALUES(ID,'x','x')",
+            "INSERT INTO steam_playtime VALUES(ID,0,1)",
+            "UPDATE games SET cover='C:\\img\\steam-7-cover.jpg' WHERE id=ID",
+            "UPDATE games SET cover='u' WHERE id=ID; INSERT INTO settings VALUES('autoCover:ID','\"u\"')",
+        ];
+        for (sql, stays) in keep.iter().map(|s| (s, true)).chain(drop.iter().map(|s| (s, false))) {
+            let db = Db::open_in_memory().unwrap();
+            let mut src = NewSource::new("steam", "7", "Programa");
+            src.installed = false;
+            let (id, _) = attach(&db, src, "Programa", Some(7)).unwrap();
+            db.conn().execute_batch(&sql.replace("ID", &id.to_string())).unwrap();
+            remove_steam_appids(&db, &HashSet::from([7])).unwrap();
+            assert_eq!(games::get(&db, id).is_ok(), stays, "{sql}");
+            if stays {
+                assert_eq!(games::sources_of(&db, id).unwrap().len(), 1, "{sql}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn skipping_while_the_family_loads_saves_nothing() {
+        let server = httpmock::MockServer::start_async().await;
+        let db = Arc::new(Db::open_in_memory().unwrap());
+        server.mock_async(|when, then| {
+            when.path("/IPlayerService/GetOwnedGames/v1");
+            then.status(200).body(r#"{"response":{"games":[{"appid":1,"name":"A","playtime_forever":90}]}}"#);
+        }).await;
+        server.mock_async(|when, then| {
+            when.path("/IFamilyGroupsService/GetFamilyGroupForUser/v1");
+            then.status(200).body(r#"{"response":{"family_groupid":"5"}}"#);
+        }).await;
+        // A pessoa clica em "Agora não" enquanto a família é baixada.
+        let skip = db.clone();
+        server.mock_async(move |when, then| {
+            when.path("/IFamilyGroupsService/GetSharedLibraryApps/v1").is_true(move |_| {
+                settings::set(&skip, "steamAutoPickDisabled", &true).unwrap();
+                true
+            });
+            then.status(200).body(r#"{"response":{"apps":[]}}"#);
+        }).await;
+        let d = SyncDeps {
+            db,
+            steam: Some(SteamApi::new(&server.base_url(), "key".into()).with_family_token(Some("t".into()))),
+            steam_id: Some("1".into()),
+            paths: StorePaths::default(),
+        };
+        steam_library(&d, SteamSyncScope::Full, |_| {}).await.unwrap();
+        assert!(games::list(&d.db, &Default::default()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn local_cache_adds_the_missing_steam_origin_and_then_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let stats = dir.path().join("appcache/stats");
+        std::fs::create_dir_all(&stats).unwrap();
+        let text = |k: &str, v: &str| [&[1u8][..], k.as_bytes(), &[0], v.as_bytes(), &[0]].concat();
+        let number = |k: &str, v: u32| [&[2u8][..], k.as_bytes(), &[0], &v.to_le_bytes()].concat();
+        let schema = kv_object("1", &[kv_object("stats", &[kv_object("1", &[
+            text("type", "ACHIEVEMENTS"),
+            kv_object("bits", &[kv_object("0", &[text("name", "X")])]),
+        ])])]);
+        let player = kv_object("cache", &[kv_object("1", &[
+            number("data", 1),
+            kv_object("AchievementTimes", &[number("0", 2000)]),
+        ])]);
+        std::fs::write(stats.join("UserGameStatsSchema_1.bin"), [schema, vec![8]].concat()).unwrap();
+        std::fs::write(stats.join("UserGameStats_1_1.bin"), [player, vec![8]].concat()).unwrap();
+        let (db, game) = setup();
+        let user = (76_561_197_960_265_728u64 + 1).to_string();
+        import_unlock(&db, game, "X", 1000, "emu").unwrap();
+
+        cached_achievements(&db, dir.path(), &user).unwrap();
+        let a = ach::for_game(&db, game).unwrap().remove(0);
+        assert_eq!((a.origin.as_deref(), a.unlocked_at), (Some("steam"), Some(1000)));
+        assert_eq!(a.origins.len(), 2);
+
+        let changes = || -> i64 {
+            db.conn().query_row("SELECT total_changes()", [], |r| r.get(0)).unwrap()
+        };
+        let before = changes();
+        cached_achievements(&db, dir.path(), &user).unwrap();
+        assert_eq!(changes(), before);
+    }
+
     #[test]
     fn first_playtime_reading_has_no_delta() {
         let (db, _) = setup();
@@ -831,6 +1381,18 @@ mod tests {
         };
         steam_library(&d, SteamSyncScope::Full, |_| {}).await.unwrap();
         steam_game(&d, 1).await.unwrap();
+        // Duas vezes com `unlocktime:0`: a data desconhecida segue desconhecida na origem.
+        let shown: i64 = d.db.conn().query_row("SELECT unlocked_at FROM unlocks", [], |r| r.get(0)).unwrap();
+        steam_library(&d, SteamSyncScope::Full, |_| {}).await.unwrap();
+        let known: (i64, i64, i64) = d.db.conn()
+            .query_row(
+                "SELECT count(*), max(o.unlocked_at), max(u.unlocked_at) FROM unlock_origins o
+                 JOIN unlocks u ON u.achievement_id=o.achievement_id",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(known, (1, 0, shown));
         let (game, src) = attach(&d.db, NewSource::new("folder", "path", "A"), "A", None).unwrap();
         let rows = ach::for_game(&d.db, game).unwrap();
         assert_eq!(rows.len(), 1);
@@ -1193,6 +1755,101 @@ mod tests {
         assert_eq!(games::sources_of(&d.db, list[0].id).unwrap()[0].steam_origin, "family");
     }
 
+    #[test]
+    fn icons_are_saved_once_and_never_erased() {
+        use crate::sources::steam_cache::CatalogApp;
+        let db = Db::open_in_memory().unwrap();
+        for id in [10, 20, 30] {
+            steam_source(&db, id, &format!("Jogo {id}"), None, "own").unwrap();
+        }
+        db.conn().execute("UPDATE games SET icon='antigo' WHERE steam_appid IN (20,30)", []).unwrap();
+        let app = |icon: Option<&str>| CatalogApp { name: "x".into(), icon: icon.map(Into::into) };
+        let catalog = HashMap::from([(10, app(Some("abc"))), (20, app(None)), (40, app(Some("def")))]);
+        let changes = || db.conn().query_row("SELECT total_changes()", [], |r| r.get::<_, i64>(0)).unwrap();
+        store_icons(&db, &catalog).unwrap();
+        let after_first = changes();
+        store_icons(&db, &catalog).unwrap();
+        assert_eq!(changes(), after_first);
+        let icon = |appid: i64| db.conn()
+            .query_row("SELECT icon FROM games WHERE steam_appid=?1", [appid], |r| r.get::<_, Option<String>>(0))
+            .unwrap();
+        assert_eq!(icon(10), Some(format!("{}10/abc.ico", ach::STEAM_ICON_BASE)));
+        assert_eq!(icon(20).as_deref(), Some("antigo"));
+        assert_eq!(icon(30).as_deref(), Some("antigo"));
+    }
+
+    /// `appinfo_00.vdf` com um jogo só, com o hash do ícone.
+    fn write_appinfo(dir: &Path, app: u32, hash: &str) {
+        let keys = b"appinfo\0appid\0common\0name\0type\0clienticon";
+        let field = |tag: u8, key: u32| [&[tag][..], &key.to_le_bytes()].concat();
+        let text = |key: u32, value: &str| [field(1, key), value.as_bytes().to_vec(), vec![0]].concat();
+        let block = [
+            vec![0; 20],
+            field(0, 0),
+            field(2, 1),
+            app.to_le_bytes().to_vec(),
+            field(0, 2),
+            text(3, "Jogo"),
+            text(4, "Game"),
+            text(5, hash),
+            vec![8, 8, 8],
+        ]
+        .concat();
+        let mut data = vec![0; 44];
+        data[0..4].copy_from_slice(&0x0756442au32.to_le_bytes());
+        data[20..24].copy_from_slice(&12u32.to_le_bytes());
+        data[28..32].copy_from_slice(&(keys.len() as u32).to_le_bytes());
+        for word in [app, 0, block.len() as u32] {
+            data.extend(word.to_le_bytes());
+        }
+        data.extend_from_slice(keys);
+        data.extend(block);
+        let root = dir.join("appcache/appinfo");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("appinfo_00.vdf"), data).unwrap();
+    }
+
+    fn family_dir(dir: &Path) -> SyncDeps {
+        let config = dir.join("userdata/1/config");
+        std::fs::create_dir_all(config.join("cloudstorage")).unwrap();
+        let value = serde_json::json!({"name":"Orbit Família","added":[12],"removed":[]}).to_string();
+        let entries = serde_json::json!([["user-collections.a", {"value":value}]]);
+        std::fs::write(config.join("cloudstorage/cloud-storage-namespace-1.json"), entries.to_string()).unwrap();
+        SyncDeps { db: Arc::new(Db::open_in_memory().unwrap()), steam: None,
+            steam_id: Some("76561197960265729".into()), paths: StorePaths::default() }
+    }
+
+    #[test]
+    fn family_collection_saves_the_icon_and_replaces_an_old_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = family_dir(dir.path());
+        let user = d.steam_id.clone().unwrap();
+        let hash = "b830a7fe1880ee85614322be91d9903078708945";
+        write_appinfo(dir.path(), 12, hash);
+        let icon = || d.db.conn()
+            .query_row("SELECT icon FROM games WHERE steam_appid=12", [], |r| r.get::<_, Option<String>>(0))
+            .unwrap();
+        let expected = Some(format!("{}12/{hash}.ico", ach::STEAM_ICON_BASE));
+        import_family_collection(&d, dir.path(), &user).unwrap();
+        assert_eq!(icon(), expected);
+        d.db.conn().execute("UPDATE games SET icon='antigo'", []).unwrap();
+        import_family_collection(&d, dir.path(), &user).unwrap();
+        assert_eq!(icon(), expected);
+    }
+
+    #[test]
+    fn family_collection_survives_a_failure_saving_icons() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = family_dir(dir.path());
+        let user = d.steam_id.clone().unwrap();
+        write_appinfo(dir.path(), 12, "b830a7fe1880ee85614322be91d9903078708945");
+        d.db.conn()
+            .execute_batch("CREATE TRIGGER sem_icone BEFORE UPDATE OF icon ON games BEGIN SELECT RAISE(ABORT, 'x'); END;")
+            .unwrap();
+        import_family_collection(&d, dir.path(), &user).unwrap();
+        assert_eq!(games::list(&d.db, &Default::default()).unwrap().len(), 1);
+    }
+
     #[tokio::test]
     async fn owned_sync_imports_family_games_as_a_separate_origin() {
         let server = httpmock::MockServer::start_async().await;
@@ -1273,6 +1930,7 @@ mod tests {
         let db = Db::open_in_memory().unwrap();
         let mut source = NewSource::new("steam", "1905180", "OBS Studio");
         source.steam_origin = "own".into();
+        source.installed = false;
         games::upsert_source(&db, &source).unwrap();
 
         remove_steam_appids(&db, &HashSet::from([1905180])).unwrap();

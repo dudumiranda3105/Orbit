@@ -1,0 +1,88 @@
+.confirm {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 46px 48px 50px;
+}
+.confirm-link {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.confirm-face,
+.confirm-target {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 82px;
+  height: 82px;
+  overflow: hidden;
+  border-radius: 50%;
+  background: var(--surface2);
+  font: 700 30px var(--head), sans-serif;
+}
+.confirm-face.square {
+  border-radius: 26%;
+}
+.confirm-face img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.confirm-link > svg {
+  width: 220px;
+  height: 60px;
+  overflow: visible;
+}
+.confirm-link > svg path {
+  fill: none;
+  stroke: var(--accent-text);
+  stroke-width: 1.75;
+}
+.confirm-link .bond {
+  stroke: var(--danger, #ff6b6b);
+  stroke-dasharray: 4 5;
+}
+.confirm-link > svg circle {
+  fill: var(--ink);
+}
+.sky .confirm h2 {
+  margin-top: 26px;
+  font-size: 31px;
+}
+.confirm p {
+  max-width: min(46ch, 100%);
+  overflow-wrap: anywhere;
+  margin: 10px 0 0;
+  color: var(--mute);
+  font-size: 15px;
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+.confirm-foot {
+  display: flex;
+  gap: 12px;
+  margin-top: 26px;
+}
+/* sobre o botão de confirmar, a ligação se rompe */
+.confirm:has(.confirm-go:is(:hover, :focus-visible)) .bond {
+  opacity: 0;
+}
+.confirm:has(.confirm-go:is(:hover, :focus-visible)) .left {
+  transform: translateX(-9px);
+}
+.confirm:has(.confirm-go:is(:hover, :focus-visible)) .right {
+  transform: translateX(9px);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .confirm {
+    animation: sky-rise 0.45s cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+  .confirm-link > svg path {
+    transition:
+      transform 0.3s cubic-bezier(0.3, 1.4, 0.5, 1),
+      opacity 0.15s;
+  }
+}

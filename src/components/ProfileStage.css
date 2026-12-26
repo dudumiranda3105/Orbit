@@ -1,0 +1,131 @@
+/* sempre escuro: o texto fica sobre a arte, clara ou não */
+.pf-stage {
+  position: relative;
+  height: 404px;
+  border-radius: 22px;
+  overflow: hidden;
+  color: #f4f4f6;
+  background: #0b0b0d;
+  isolation: isolate;
+}
+.pf-stage-art {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 60% 30%;
+  opacity: 0;
+}
+.pf-stage-art.on {
+  opacity: 1;
+}
+.pf-stage-shade {
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(90deg, #000c, #0005 46%, transparent 72%),
+    linear-gradient(0deg, #000d, transparent 58%);
+}
+.pf-stage-game {
+  position: absolute;
+  left: 28px;
+  bottom: 26px;
+  /* o que sobra ao lado das miniaturas */
+  max-width: min(46%, calc(100% - 370px));
+  text-shadow: 0 1px 10px #000a;
+}
+#perfil .pf-stage-game h2 {
+  font-size: 15px;
+  letter-spacing: 0;
+  margin-bottom: 16px;
+  color: #dcdce2;
+}
+#perfil .pf-stage-name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font: 700 40px/1.05 var(--head), sans-serif;
+  letter-spacing: -0.03em;
+  text-wrap: balance;
+  color: #f4f4f6;
+}
+.pf-stage-game p {
+  margin: 14px 0 16px;
+  font-size: 14px;
+  color: #dcdce2;
+}
+.pf-stage-game p[role="alert"] {
+  margin: 10px 0 0;
+}
+.pf-stage-rail {
+  position: absolute;
+  right: 22px;
+  bottom: 22px;
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+#perfil .pf-stage-rail button {
+  width: 56px;
+  height: 84px;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  overflow: hidden;
+  background: #1b1b1e;
+  color: #f4f4f6;
+  text-decoration: none;
+  filter: brightness(0.68);
+}
+#perfil .pf-stage-rail button[aria-pressed="true"] {
+  filter: none;
+  translate: 0 -10px;
+  box-shadow:
+    0 0 0 2px var(--accent-text),
+    0 8px 26px #000a;
+}
+.pf-stage-rail img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+@media (max-width: 1080px) {
+  .pf-stage {
+    height: 350px;
+  }
+  .pf-stage-game {
+    max-width: min(46%, calc(100% - 320px));
+  }
+  #perfil .pf-stage-name {
+    font-size: 30px;
+  }
+  #perfil .pf-stage-rail button {
+    width: 44px;
+    height: 66px;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .pf-stage-art {
+    transition: opacity 0.6s;
+  }
+  #perfil .pf-stage-rail button {
+    transition:
+      translate 0.35s cubic-bezier(0.3, 1.5, 0.5, 1),
+      filter 0.2s;
+  }
+  .pf-stage-game {
+    animation: pf-in 0.45s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+}
+@keyframes pf-in {
+  from {
+    opacity: 0;
+    translate: 0 14px;
+  }
+}

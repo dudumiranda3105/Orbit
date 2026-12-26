@@ -281,7 +281,8 @@ fn source_label(kind: &str) -> &'static str {
         "steam" | "steam_family" => "Steam",
         "epic" => "Epic Games",
         "gog" => "GOG",
-        "emu" => "Emulador",
+        "emu" => "Sem loja",
+        "retro" => "RetroAchievements",
         _ => "No Orbit",
     }
 }
@@ -785,6 +786,12 @@ pub fn run_worker(db: Arc<Db>, rpc: Arc<DiscordRpc>, app_data_dir: PathBuf) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_labels_tell_no_store_from_retro() {
+        assert_eq!(source_label("emu"), "Sem loja");
+        assert_eq!(source_label("retro"), "RetroAchievements");
+    }
 
     #[test]
     fn detects_by_steam_appid_or_exe_name() {

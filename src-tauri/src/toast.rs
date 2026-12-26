@@ -1,5 +1,7 @@
 use crate::{
-    commands::{AchievementView, Settings},
+    artwork,
+    commands::{AchievementView, Runtime, Settings},
+    db::{games, Db},
     AppError, AppResult,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -20,6 +22,8 @@ pub fn example() -> AchievementView {
         global_pct: Some(4.1),
         unlocked_at: Some(chrono::Utc::now().timestamp()),
         origin: Some("steam".into()),
+        origins: vec![],
+        hidden: false,
         game_unlocked: Some(27),
         game_total: Some(44),
     }
@@ -33,6 +37,7 @@ pub fn grouped(game_name: &str, count: usize) -> AchievementView {
         name: format!("{count} conquistas desbloqueadas"),
         api_name: String::new(),
         origin: None,
+        origins: vec![],
         global_pct: None,
         unlocked_at: Some(chrono::Utc::now().timestamp()),
         game_unlocked: None,
@@ -41,15 +46,13 @@ pub fn grouped(game_name: &str, count: usize) -> AchievementView {
     }
 }
 fn rarity(a: &AchievementView) -> String {
-    if a.origin.as_deref() == Some("emu") {
-        return "Emulador, sem estatística global".into();
-    }
     match a.global_pct {
         Some(p) => format!(
             "{}{}% dos jogadores",
             if p <= 20. { "Rara, " } else { "" },
             format!("{p:.1}").replace('.', ",")
         ),
+        None if a.origin.as_deref() == Some("emu") => "Sem loja, sem estatística global".into(),
         None => "Sem estatística global".into(),
     }
 }
@@ -120,7 +123,7 @@ pub fn show(app: &AppHandle, ach: &AchievementView, s: &Settings) -> AppResult<(
             })
             .show()
         {
-            eprintln!("Orbit: {e}");
+            log_error!("Orbit: {e}");
         }
     }
     if !s.notify_card {
@@ -136,7 +139,7 @@ pub fn show(app: &AppHandle, ach: &AchievementView, s: &Settings) -> AppResult<(
                 let next = QUEUE.lock().unwrap_or_else(|e| e.into_inner()).next();
                 let Some((a, s)) = next else { break };
                 if let Err(e) = present(&app, &a, &s) {
-                    eprintln!("Orbit: {e}");
+                    log_error!("Orbit: {e}");
                     continue;
                 }
                 tokio::time::sleep(std::time::Duration::from_secs(CARD_SECS)).await;
@@ -144,6 +147,15 @@ pub fn show(app: &AppHandle, ach: &AchievementView, s: &Settings) -> AppResult<(
         });
     }
     Ok(())
+}
+/// Arte do jogo para o fundo do aviso. Exemplo (0), agrupado (-1) e erro ficam sem.
+fn hero_of(db: &Db, a: &AchievementView) -> Option<String> {
+    if a.id <= 0 {
+        return None;
+    }
+    let g = games::get(db, a.game_id).ok()?;
+    g.hero
+        .or_else(|| g.steam_appid.map(|id| artwork::steam_art(id as u32).hero))
 }
 fn present(app: &AppHandle, ach: &AchievementView, s: &Settings) -> AppResult<()> {
     let win = app
@@ -172,11 +184,15 @@ fn present(app: &AppHandle, ach: &AchievementView, s: &Settings) -> AppResult<()
         win.set_position(PhysicalPosition::new(x, y)).map_err(err)?;
         win.set_ignore_cursor_events(true).map_err(err)?;
     }
+    // antes de mostrar: a janela não aparece vazia enquanto o banco responde
+    let hero = app
+        .try_state::<Runtime>()
+        .and_then(|state| hero_of(&state.db, ach));
     visible(&win, s.notify_card, token)?;
     app.emit_to(
         "toast",
         "toast-show",
-        serde_json::json!({"ach":ach,"accent":s.accent,"theme":s.theme,"sound":s.notify_sound}),
+        serde_json::json!({"ach":ach,"accent":s.accent,"sound":s.notify_sound,"hero":hero}),
     )
     .map_err(err)?;
     tauri::async_runtime::spawn(async move {
@@ -209,11 +225,43 @@ mod tests {
         assert_eq!(g.id, -1);
     }
     #[test]
+    fn hero_comes_from_the_game_or_its_steam_art() {
+        use crate::db::games;
+        let db = Db::open_in_memory().unwrap();
+        let id = games::upsert_source(&db, &games::NewSource::new("gog", "1", "Jogo")).unwrap();
+        let mut a = example();
+        a.id = 5;
+        a.game_id = id;
+        assert_eq!(hero_of(&db, &a), None);
+        let steam = games::GamePatch {
+            steam_appid: Some(Some(570)),
+            ..Default::default()
+        };
+        games::update(&db, id, &steam).unwrap();
+        assert_eq!(hero_of(&db, &a), Some(crate::artwork::steam_art(570).hero));
+        let own = games::GamePatch {
+            hero: Some(Some("C:/arte.jpg".into())),
+            ..Default::default()
+        };
+        games::update(&db, id, &own).unwrap();
+        assert_eq!(hero_of(&db, &a).as_deref(), Some("C:/arte.jpg"));
+        // exemplo, agrupado e jogo que não existe ficam sem arte
+        a.id = 0;
+        assert_eq!(hero_of(&db, &a), None);
+        a.id = -1;
+        assert_eq!(hero_of(&db, &a), None);
+        a.id = 5;
+        a.game_id = 999;
+        assert_eq!(hero_of(&db, &a), None);
+    }
+    #[test]
     fn native_rarity() {
         let mut a = example();
         assert_eq!(rarity(&a), "Rara, 4,1% dos jogadores");
         a.origin = Some("emu".into());
-        assert_eq!(rarity(&a), "Emulador, sem estatística global");
+        assert_eq!(rarity(&a), "Rara, 4,1% dos jogadores");
+        a.global_pct = None;
+        assert_eq!(rarity(&a), "Sem loja, sem estatística global");
     }
     #[test]
     fn regression_bounded_queue_and_audio_only() {

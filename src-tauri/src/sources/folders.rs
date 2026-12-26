@@ -3,12 +3,17 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::error::AppResult;
+use crate::tracker::normalized;
 
 /// Palavras que, num nome de arquivo, indicam que o `.exe` não é o jogo.
 const EXCLUDED: &[&str] = &[
-    "setup", "unins", "install", "crash", "report", "redist", "vcredist", "directx", "dxsetup",
-    "dotnet", "ue4prereq", "launcherhelper",
+    "setup", "unins", "install", "redist", "vcredist", "directx", "dxsetup", "dotnet", "ue4prereq",
+    "launcherhelper", "crashuploader",
 ];
+
+/// Utilitários de erro, comparados sem `_`, `-` e espaço. "crash" sozinho recusaria jogos.
+const CRASH_TOOLS: &[&str] =
+    &["crashhandler", "crashreport", "crashpad", "crashsender", "bugreport", "errorreport"];
 
 /// Níveis de subpasta percorridos abaixo da pasta do jogo (0 é a própria pasta).
 const MAX_LEVEL: usize = 3;
@@ -24,7 +29,19 @@ pub struct FolderGame {
 /// Uma entrada por subpasta direta de `root`, em ordem alfabética.
 /// Subpastas com nome que não é UTF-8 são puladas.
 pub fn scan_games_folder(root: &Path) -> AppResult<Vec<FolderGame>> {
-    let mut games = Vec::new();
+    Ok(subfolders(root)?
+        .into_iter()
+        .map(|dir| FolderGame {
+            exe: pick_main_exe(&dir),
+            suggested_name: suggest_name(&dir),
+            dir,
+        })
+        .collect())
+}
+
+/// Subpastas diretas de `root` que podem ser um jogo, em ordem, sem olhar dentro delas.
+pub fn subfolders(root: &Path) -> AppResult<Vec<PathBuf>> {
+    let mut dirs = Vec::new();
     for entry in fs::read_dir(root)?.flatten() {
         let Ok(file_type) = entry.file_type() else { continue };
         if !file_type.is_dir() {
@@ -35,32 +52,112 @@ pub fn scan_games_folder(root: &Path) -> AppResult<Vec<FolderGame>> {
         if name.starts_with('$') || name.eq_ignore_ascii_case("System Volume Information") {
             continue;
         }
-        games.push(FolderGame {
-            exe: pick_main_exe(&dir),
-            suggested_name: suggest_name(&dir),
-            dir,
-        });
+        dirs.push(dir);
     }
-    games.sort_by(|a, b| a.dir.cmp(&b.dir));
-    Ok(games)
+    dirs.sort();
+    Ok(dirs)
+}
+
+#[cfg(test)]
+fn find_appid(dir: &Path) -> Option<u32> {
+    find_appid_except(dir, None)
+}
+
+/// Número da Steam que o jogo declara em `steam_appid.txt`, até 3 níveis de subpasta. Se houver
+/// números diferentes, vale o mais perto do `.exe` principal; em empate, nenhum.
+/// Não entra na pasta `except`.
+pub fn find_appid_except(dir: &Path, except: Option<&Path>) -> Option<u32> {
+    let mut found = Vec::new();
+    collect_appids(dir, 0, except.map(normalized).as_deref(), &mut found);
+    let (_, first) = found.first()?;
+    if found.iter().all(|(_, id)| id == first) {
+        return Some(*first);
+    }
+    let exe = pick_main_exe_except(dir, except)?;
+    let home = exe.parent()?;
+    let distance = |other: &Path| {
+        let common = home.components().zip(other.components()).take_while(|(a, b)| a == b).count();
+        home.components().count() + other.components().count() - 2 * common
+    };
+    let nearest = found.iter().map(|(at, _)| distance(at)).min()?;
+    let mut ids = found.iter().filter(|(at, _)| distance(at) == nearest).map(|(_, id)| *id);
+    let id = ids.next()?;
+    ids.all(|other| other == id).then_some(id)
+}
+
+/// Números declarados direto nesta pasta (`steam_appid.txt` e o de `steam_settings`).
+pub fn appids_in(dir: &Path) -> impl Iterator<Item = u32> {
+    [dir.join("steam_appid.txt"), dir.join("steam_settings").join("steam_appid.txt")]
+        .into_iter()
+        .filter_map(|file| fs::read_to_string(file).ok())
+        .filter_map(|text| text.trim_start_matches('\u{feff}').trim().parse().ok())
+        .filter(|id| !matches!(id, 0 | 480))
+}
+
+/// Algum lugar da pasta (menos `except`) declara esse número.
+pub fn declares_appid(dir: &Path, appid: u32, except: Option<&Path>) -> bool {
+    let mut found = vec![];
+    collect_appids(dir, 0, except, &mut found);
+    found.iter().any(|(_, id)| *id == appid)
+}
+
+/// Junta `(pasta, número)`. O 0 e o 480 (jogo de teste da Steam) não identificam nada.
+fn collect_appids(dir: &Path, level: usize, except: Option<&Path>, out: &mut Vec<(PathBuf, u32)>) {
+    out.extend(appids_in(dir).map(|id| (dir.to_path_buf(), id)));
+    if level == MAX_LEVEL {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        // `steam_settings` já foi lida como parte desta pasta.
+        if entry.file_type().is_ok_and(|t| t.is_dir())
+            && !entry.file_name().eq_ignore_ascii_case("steam_settings")
+            && except != Some(normalized(&entry.path()).as_path())
+        {
+            collect_appids(&entry.path(), level + 1, except, out);
+        }
+    }
+}
+
+/// Tem algum `.exe`, mesmo que seja só instalador.
+pub fn has_exe(dir: &Path) -> bool {
+    has_exe_from(dir, 0)
+}
+
+fn has_exe_from(dir: &Path, level: usize) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else { return false };
+    entries.flatten().any(|entry| {
+        let Ok(file_type) = entry.file_type() else { return false };
+        if file_type.is_dir() {
+            level < MAX_LEVEL && has_exe_from(&entry.path(), level + 1)
+        } else {
+            file_type.is_file()
+                && entry.path().extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+        }
+    })
 }
 
 /// O maior `.exe` até 3 níveis de subpasta que não seja instalador, desinstalador ou pré-requisito.
 /// Tamanho em bytes; pastas ilegíveis e entradas que não são UTF-8 são puladas.
 pub fn pick_main_exe(dir: &Path) -> Option<PathBuf> {
+    pick_main_exe_except(dir, None)
+}
+
+/// Como `pick_main_exe`, sem entrar na pasta `except`.
+pub fn pick_main_exe_except(dir: &Path, except: Option<&Path>) -> Option<PathBuf> {
     let mut best: Option<(u64, PathBuf)> = None;
-    collect_exes(dir, 0, &mut best);
+    collect_exes(dir, 0, except.map(normalized).as_deref(), &mut best);
     best.map(|(_, path)| path)
 }
 
-fn collect_exes(dir: &Path, level: usize, best: &mut Option<(u64, PathBuf)>) {
+fn collect_exes(dir: &Path, level: usize, except: Option<&Path>, best: &mut Option<(u64, PathBuf)>) {
     let Ok(entries) = fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let Ok(file_type) = entry.file_type() else { continue };
         let path = entry.path();
         if file_type.is_dir() {
-            if level < MAX_LEVEL {
-                collect_exes(&path, level + 1, best);
+            if level < MAX_LEVEL && except != Some(normalized(&path).as_path()) {
+                collect_exes(&path, level + 1, except, best);
             }
         } else if file_type.is_file() && is_candidate(&entry.file_name()) {
             let Ok(meta) = entry.metadata() else { continue };
@@ -75,7 +172,10 @@ fn collect_exes(dir: &Path, level: usize, best: &mut Option<(u64, PathBuf)>) {
 fn is_candidate(name: &OsStr) -> bool {
     let Some(name) = name.to_str() else { return false };
     let lower = name.to_lowercase();
-    lower.ends_with(".exe") && !EXCLUDED.iter().any(|word| lower.contains(word))
+    let joined = lower.replace(['_', '-', ' '], "");
+    lower.ends_with(".exe")
+        && !EXCLUDED.iter().any(|word| lower.contains(word))
+        && !CRASH_TOOLS.iter().any(|word| joined.contains(word))
 }
 
 /// Nome sugerido: sem `[...]` e `(...)`, sem sufixos de versão (`v1.2.3`, `Build 123`, `Update 4`),
@@ -153,7 +253,7 @@ fn skip_version(chars: &[char], mut i: usize) -> usize {
 }
 
 /// Remove o conteúdo de `[...]` e `(...)`, inclusive os próprios delimitadores.
-fn strip_brackets(text: &str) -> String {
+pub(crate) fn strip_brackets(text: &str) -> String {
     let mut out = String::new();
     let mut square = 0usize;
     let mut round = 0usize;
@@ -191,6 +291,25 @@ mod tests {
         let exe = pick_main_exe(&dir).expect("deveria achar um exe");
 
         assert_eq!(exe, dir.join("bin").join("Game-Win64-Shipping.exe"));
+    }
+
+    #[test]
+    fn games_with_crash_or_report_in_the_name_are_games() {
+        for name in ["Crash Bandicoot.exe", "CrashBandicootNSaneTrilogy.exe", "Reportage.exe", "Crashlands.exe"] {
+            assert!(is_candidate(OsStr::new(name)), "{name}");
+        }
+    }
+
+    #[test]
+    fn crash_utilities_are_not_games() {
+        for name in [
+            "UnityCrashHandler64.exe", "UnityCrashHandler32.exe", "CrashReportClient.exe",
+            "crash_handler.exe", "Crash-Report.exe", "crash reporter.exe", "crashpad_handler.exe",
+            "CrashSender1403.exe", "BugReport.exe", "bug_report.exe", "ErrorReporter.exe",
+            "CrashUploader.exe",
+        ] {
+            assert!(!is_candidate(OsStr::new(name)), "{name}");
+        }
     }
 
     #[test]
@@ -250,6 +369,59 @@ mod tests {
     #[test]
     fn suggest_name_falls_back_to_folder_name_when_empty() {
         assert_eq!(suggest_name(Path::new("D:/Jogos/[GOG]")), "[GOG]");
+    }
+
+    fn write_id(path: &Path, id: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, id).unwrap();
+    }
+
+    #[test]
+    fn appid_in_the_root_is_found_without_an_achievements_list() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_id(&tmp.path().join("steam_appid.txt"), "\u{feff}620\r\n");
+        assert_eq!(find_appid(tmp.path()), Some(620));
+    }
+
+    #[test]
+    fn appid_is_found_up_to_three_folders_down() {
+        let tmp = tempfile::tempdir().unwrap();
+        let deep = tmp.path().join("a").join("b").join("c");
+        write_id(&deep.join("steam_settings").join("steam_appid.txt"), "42");
+        assert_eq!(find_appid(tmp.path()), Some(42));
+        let tmp = tempfile::tempdir().unwrap();
+        write_id(&tmp.path().join("a").join("b").join("c").join("d").join("steam_appid.txt"), "42");
+        assert_eq!(find_appid(tmp.path()), None);
+    }
+
+    #[test]
+    fn appid_480_and_zero_are_ignored() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_id(&tmp.path().join("steam_appid.txt"), "480");
+        write_id(&tmp.path().join("x").join("steam_appid.txt"), "0");
+        assert_eq!(find_appid(tmp.path()), None);
+        write_id(&tmp.path().join("y").join("steam_appid.txt"), "7");
+        assert_eq!(find_appid(tmp.path()), Some(7));
+    }
+
+    #[test]
+    fn different_appids_prefer_the_one_next_to_the_main_exe() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_file(&tmp.path().join("bin").join("Game.exe"), 100);
+        write_id(&tmp.path().join("bin").join("steam_appid.txt"), "10");
+        write_id(&tmp.path().join("tools").join("steam_appid.txt"), "20");
+        assert_eq!(find_appid(tmp.path()), Some(10));
+    }
+
+    #[test]
+    fn different_appids_at_the_same_distance_give_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_file(&tmp.path().join("Game.exe"), 100);
+        write_id(&tmp.path().join("a").join("steam_appid.txt"), "10");
+        write_id(&tmp.path().join("b").join("steam_appid.txt"), "20");
+        assert_eq!(find_appid(tmp.path()), None);
+        std::fs::remove_file(tmp.path().join("Game.exe")).unwrap();
+        assert_eq!(find_appid(tmp.path()), None);
     }
 
     #[test]

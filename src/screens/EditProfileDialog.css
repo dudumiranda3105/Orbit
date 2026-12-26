@@ -1,0 +1,376 @@
+/* cartão do perfil, do jeito que vai ficar */
+.epf-card {
+  --frame: 50%;
+  --card: color-mix(in srgb, var(--surface) 90%, var(--bg));
+  border-radius: 34px;
+  background: var(--card);
+  padding: 0 30px 30px;
+}
+.epf-card.square {
+  --frame: 26%;
+}
+.epf-banner,
+.epf-photo {
+  position: relative;
+  display: block;
+  padding: 0;
+  border: 0;
+  background: var(--surface2);
+  color: var(--ink);
+  cursor: pointer;
+}
+.epf-banner {
+  width: calc(100% + 60px);
+  margin-left: -30px;
+  height: 206px;
+  border-radius: 34px 34px 0 0;
+  overflow: hidden;
+}
+.epf-photo {
+  z-index: 1;
+  width: 136px;
+  height: 136px;
+  margin-top: -72px;
+  border-radius: var(--frame);
+  box-shadow: 0 0 0 7px var(--card);
+}
+.epf-card :is(.epf-banner img, .epf-photo img) {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+}
+.epf-banner img {
+  object-position: 50% 28%;
+}
+.epf-photo img,
+.epf-initial {
+  border-radius: inherit;
+}
+.epf-initial {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  font: 700 48px var(--head), sans-serif;
+}
+/* o cartão corta o que passa da borda: o foco vai por dentro */
+.sky .epf-banner:focus-visible {
+  outline-offset: -4px;
+}
+.epf-over {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--bg) 66%, transparent);
+  color: var(--ink);
+  font: 400 14px var(--body), sans-serif;
+  opacity: 0;
+}
+.epf-over b {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font: 600 19px var(--head), sans-serif;
+}
+.epf-photo .epf-over {
+  font: 600 13.5px var(--head), sans-serif;
+}
+/* sem imagem o convite fica à mostra; na foto, embaixo da inicial */
+.epf-banner .epf-over.always {
+  padding-bottom: 62px; /* a foto cobre a parte de baixo */
+  opacity: 1;
+  background: none;
+}
+.epf-photo .epf-over.always {
+  inset: auto 0 14px;
+  opacity: 1;
+  background: none;
+  flex-direction: row;
+  font-size: 12px;
+}
+.epf-photo .epf-over.always svg {
+  display: none;
+}
+:is(.epf-banner, .epf-photo):is(:hover, :focus-visible):not(:disabled) .epf-over {
+  opacity: 1;
+}
+.epf-photo:is(:hover, :focus-visible):not(:disabled) .epf-over.always {
+  inset: 0;
+  flex-direction: column;
+  font-size: 13.5px;
+  background: color-mix(in srgb, var(--bg) 66%, transparent);
+}
+.epf-photo:is(:hover, :focus-visible):not(:disabled) .epf-over.always svg {
+  display: block;
+}
+.epf-name {
+  display: block;
+  margin-top: 17px;
+  font: 600 36px/1.12 var(--head), sans-serif;
+  letter-spacing: -0.03em;
+  overflow-wrap: anywhere;
+}
+.epf-bio {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  margin: 7px 0 0;
+  color: var(--mute);
+  font-size: 16.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.epf-card-favs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 22px;
+}
+.epf-card-favs.five {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 9px;
+}
+.epf-card-favs span {
+  aspect-ratio: 2 / 3;
+  overflow: hidden;
+  border-radius: 14px;
+  background: var(--surface2);
+}
+.epf-card-favs img,
+.epf-slot-btn img,
+.epf-pick-art img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+  border-radius: inherit;
+}
+.epf-noart {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  color: var(--mute);
+}
+.epf-sizes {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 18px 30px 0;
+  font-size: 14px;
+}
+.epf-sizes dt {
+  color: var(--mute);
+}
+.epf-sizes dd {
+  margin: 2px 0 0;
+}
+
+/* formato da foto */
+.epf-shapes {
+  display: flex;
+  gap: 12px;
+}
+.epf-shapes button {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 13px;
+  min-width: 0;
+  padding: 10px 14px 10px 10px;
+  border: 0;
+  border-radius: 18px;
+  background: var(--surface2);
+  color: var(--mute);
+  font: 600 15px var(--head), sans-serif;
+  cursor: pointer;
+}
+.epf-shapes button:hover {
+  color: var(--ink);
+}
+.epf-shapes [aria-checked="true"] {
+  color: var(--ink);
+  box-shadow: inset 0 0 0 2px var(--accent-text);
+}
+.epf-shapes :is(img, i) {
+  width: 46px;
+  height: 46px;
+  flex: none;
+  object-fit: cover;
+  border-radius: 50%;
+  background: var(--line);
+}
+.epf-shapes [data-shape="square"] :is(img, i) {
+  border-radius: 26%;
+}
+
+/* favoritos */
+.epf-slots {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 82px));
+  justify-content: space-between;
+  gap: 13px;
+  padding-bottom: 12px;
+}
+.epf-slot {
+  position: relative;
+}
+.epf-slot-btn {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 2 / 3;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  background: var(--surface2);
+  color: var(--mute);
+  cursor: pointer;
+}
+.epf-slot-btn[aria-pressed="true"] {
+  box-shadow:
+    0 0 0 3px var(--bg),
+    0 0 0 5px var(--accent-text);
+}
+.epf-slot-btn > img,
+.epf-slot-btn > .epf-noart {
+  position: absolute;
+  inset: 0;
+}
+.epf-slot-btn em {
+  position: absolute;
+  left: 50%;
+  bottom: -10px;
+  transform: translateX(-50%);
+}
+.epf-slot-btn em,
+.epf-pick-art em {
+  display: grid;
+  place-items: center;
+  width: 23px;
+  height: 23px;
+  border-radius: 50%;
+  background: var(--bg);
+  color: var(--ink);
+  font: normal 600 12.5px var(--head), sans-serif;
+}
+.epf-clear {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--bg);
+  color: var(--ink);
+  cursor: pointer;
+}
+.epf-picker {
+  display: grid;
+  gap: 10px;
+  font: 400 14px var(--body), sans-serif;
+}
+.epf-picker p {
+  margin: 0;
+  color: var(--mute);
+}
+.epf-search {
+  position: relative;
+}
+.epf-search svg {
+  position: absolute;
+  left: 13px;
+  top: 13px;
+  color: var(--mute);
+  pointer-events: none;
+}
+.sky .epf-search input.sky-input {
+  padding-left: 38px;
+}
+.epf-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(78px, 1fr));
+  grid-auto-rows: max-content;
+  gap: 10px;
+  max-height: 260px;
+  overflow: hidden auto;
+  padding: 5px;
+}
+.epf-pick {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--mute);
+  cursor: pointer;
+}
+.epf-pick-art {
+  position: relative;
+  display: block;
+  aspect-ratio: 2 / 3;
+  border-radius: 10px;
+  background: var(--surface2);
+}
+.epf-pick[aria-pressed="true"] .epf-pick-art {
+  box-shadow: 0 0 0 2px var(--accent-text);
+}
+.epf-pick-art em {
+  position: absolute;
+  right: 4px;
+  top: 4px;
+}
+.epf-pick-name {
+  display: block;
+  overflow: hidden;
+  margin-top: 4px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+}
+
+@media (max-width: 1080px) {
+  .epf-card {
+    padding: 0 24px 24px;
+  }
+  .epf-banner {
+    width: calc(100% + 48px);
+    margin-left: -24px;
+    height: 158px;
+  }
+  .epf-photo {
+    width: 112px;
+    height: 112px;
+  }
+  .epf-name {
+    font-size: 30px;
+  }
+  .epf-sizes {
+    margin-inline: 10px;
+    font-size: 13px;
+  }
+  .epf-shapes button {
+    padding-right: 8px;
+  }
+}
+@media (max-height: 760px) {
+  .epf-banner {
+    height: 138px;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .epf-photo {
+    transition: border-radius 0.4s cubic-bezier(0.3, 1.3, 0.5, 1);
+  }
+  .epf-over {
+    transition: opacity 0.2s;
+  }
+}

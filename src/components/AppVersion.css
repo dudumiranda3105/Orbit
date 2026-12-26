@@ -1,0 +1,16 @@
+.app-version {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+/* 14px + 2px de contorno cabem na linha do texto, sem aumentar a altura dela. */
+.app-version-tag {
+  padding: 0 5px;
+  border: 1px solid var(--accent-text);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--accent-text);
+  font: 500 11px/14px var(--body), sans-serif;
+}

@@ -7,18 +7,21 @@ import {
   act,
 } from "@testing-library/react";
 import { it, expect, vi, afterEach, beforeEach } from "vitest";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import App from "./App";
 import { saveSupabaseConfig } from "./lib/supabase";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
-  isTauri: () => false,
+  isTauri: vi.fn(() => false),
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({ isMaximized: async () => false, onResized: async () => () => {} }),
+}));
 
 const settings = {
-  theme: "dark",
   accent: "#7b5cd6",
   startScreen: "home",
   notifyCard: true,
@@ -89,23 +92,22 @@ it("com projeto configurado, o cadastro com sessão imediata mostra a configura�
     ),
   );
   render(<App />);
-  fireEvent.click(await screen.findByRole("tab", { name: "Criar conta" }));
-  fireEvent.change(screen.getByLabelText("Nome de usuário"), {
-    target: { value: "Nov" },
-  });
-  fireEvent.change(screen.getByLabelText("E-mail"), {
-    target: { value: "n@orbit.gg" },
-  });
-  fireEvent.change(screen.getByLabelText("Senha"), {
-    target: { value: "123456" },
-  });
-  fireEvent.change(screen.getByLabelText("Confirmar senha"), {
-    target: { value: "123456" },
-  });
-  await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Criar conta" }));
-  });
-  expect(await screen.findByText("Conectar plataformas")).toBeTruthy();
+  // a tela ignora envios logo depois de trocar de passo: cada leitura do relógio anda 1 s
+  let now = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => (now += 1000));
+  fireEvent.click(await screen.findByRole("button", { name: "Criar conta" }));
+  const answer = async (label: string, value: string) => {
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Continuar" }));
+    });
+  };
+  await answer("Nome de usuário", "Nov");
+  await answer("E-mail", "n@orbit.gg");
+  await answer("Senha", "123456");
+  await answer("Repita a senha", "123456");
+  expect(await screen.findByRole("heading", { name: "Qual é a sua foto?" })).toBeTruthy();
+  clock.mockRestore();
 });
 
 it("mostra aviso visível quando o perfil não sobe para a nuvem", async () => {
@@ -116,4 +118,28 @@ it("mostra aviso visível quando o perfil não sobe para a nuvem", async () => {
     );
   });
   expect(await screen.findByText("Falhou na nuvem.")).toBeTruthy();
+});
+
+it("abrir Configurações no meio de uma sincronização já mostra o andamento", async () => {
+  vi.stubEnv("VITE_SUPABASE_URL", "");
+  vi.stubEnv("VITE_SUPABASE_PUBLISHABLE_KEY", "");
+  vi.stubEnv("VITE_SUPABASE_ANON_KEY", "");
+  const heard: ((e: { payload: unknown }) => void)[] = [];
+  vi.mocked(listen).mockImplementation(async (name, cb) => {
+    if (name === "sync-progress") heard.push(cb as (typeof heard)[number]);
+    return () => {};
+  });
+  vi.mocked(isTauri).mockReturnValue(true);
+  render(<App />);
+  await screen.findByRole("navigation");
+  const emit = (phase: string) =>
+    act(async () => heard.forEach((cb) => cb({ payload: { phase, done: 1, total: 4, error: null } })));
+  await emit("folders");
+  await act(async () => {
+    window.location.hash = "#/configuracoes";
+  });
+  expect(await screen.findByRole("progressbar")).toBeTruthy();
+  await emit("idle");
+  expect(screen.queryByRole("progressbar")).toBeNull();
+  vi.mocked(isTauri).mockReturnValue(false);
 });

@@ -1,81 +1,98 @@
 <p align="center">
-  <img src="docs/images/orbit-capa.png" alt="Orbit — biblioteca de jogos e conquistas para Windows. A tela inicial mostra Satisfactory e o progresso de conquistas." width="1440">
+  <img src="src-tauri/icons/128x128@2x.png" alt="Logo do Orbit" width="128">
 </p>
 
-<p align="center"><a href="#como-experimentar"><img src="docs/images/orbit-experimentar.png" alt="Experimentar no Windows" width="278" height="46"></a></p>
-
+<h1 align="center">Orbit</h1>
+<p align="center">Sua biblioteca de jogos, sessões e conquistas em um só lugar.</p>
 <p align="center">
-  <img alt="Rust" src="https://img.shields.io/badge/Rust-25252B?logo=rust&amp;logoColor=white">
-  <img alt="Tauri 2" src="https://img.shields.io/badge/Tauri%202-25252B?logo=tauri&amp;logoColor=FFC131">
-  <img alt="React" src="https://img.shields.io/badge/React-25252B?logo=react&amp;logoColor=61DAFB">
-  <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-25252B?logo=typescript&amp;logoColor=79B8FF">
-  <img alt="SQLite" src="https://img.shields.io/badge/SQLite-25252B?logo=sqlite&amp;logoColor=8CD4FF">
+  <a href="https://github.com/dudumiranda3105/Orbit/releases"><img alt="Releases" src="https://img.shields.io/github/v/release/dudumiranda3105/Orbit?label=Downloads&amp;color=6544BB"></a>
+  <img alt="Windows" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4">
+  <img alt="License MIT" src="https://img.shields.io/badge/license-MIT-green">
 </p>
-
 <p align="center"><strong>Português (Brasil)</strong> · <a href="README.en.md" lang="en">English</a></p>
 
-## O que o Orbit faz
+## O que é o Orbit?
 
-Reúna jogos da **Steam, Epic Games, GOG Galaxy e pastas locais**. Abra seus jogos pelo Orbit e acompanhe o que jogou, por quanto tempo e quais conquistas desbloqueou.
+Orbit é um launcher e rastreador de conquistas para Windows, com uma interface inspirada no espaço. Centralize jogos de diferentes origens, acompanhe sua evolução e personalize seu perfil sem precisar manter várias bibliotecas abertas. A biblioteca local funciona sem conta.
 
-- **Biblioteca unificada** — detecte instalações, adicione executáveis e organize sua coleção com filtros e capas personalizadas.
-- **Histórico de jogo** — acompanhe suas horas, consulte sessões recentes e veja o progresso por jogo.
-- **Conquistas** — receba avisos de desbloqueio, importe dados pela Steam Web API e leia arquivos nos formatos Goldberg, CODEX e RUNE.
+## Recursos
 
-<details>
-<summary>Ver a interface do Orbit</summary>
-
-### Tela inicial
-
-![Tela inicial do Orbit com Satisfactory em destaque e jogos recentes](docs/images/orbit-inicio.png)
-
-### Biblioteca
-
-![Biblioteca do Orbit em grade, com filtros por origem e progresso](docs/images/orbit-biblioteca.png)
-
-As capturas mostram a interface do Orbit com dados de demonstração.
-
-</details>
+- **Biblioteca unificada:** Steam, Steam Families, Epic Games, GOG Galaxy, jogos de pastas locais, executáveis adicionados manualmente e histórico do RetroAchievements.
+- **Identificação de jogos:** busca de metadados na Steam, associação manual e agrupamento de origens do mesmo jogo.
+- **Tempo de jogo:** acompanhamento de sessões locais, histórico, atividade recente e importação de tempo disponível na Steam.
+- **Conquistas:** progresso por jogo, diário de desbloqueios, retrospectiva por ano, jogos concluídos e próximos de completar.
+- **Notificações:** avisos de novos desbloqueios com som, progresso e raridade quando disponíveis; leitura de arquivos locais de conquistas compatíveis, incluindo formatos Goldberg, CODEX e RUNE.
+- **RetroAchievements:** conexão opcional para importar progresso, conquistas e atividade de jogos retrô. Não inclui emuladores nem ROMs.
+- **Personalização:** capas, ícones, cores de destaque, favoritos, avatar e perfil com estatísticas e informações do setup.
+- **Discord:** Rich Presence opcional para mostrar o jogo e o progresso da sessão.
+- **OrbitGames:** pasta opcional para organizar e detectar jogos sem loja.
 
 ## Como experimentar
 
-O Orbit roda no **Windows 10 ou 11**. A biblioteca local funciona sem conta.
+A versão **0.5.0** é uma versão inicial do projeto; recursos e integrações podem mudar.
 
-Consulte [Releases](https://github.com/dudumiranda3105/Orbit/releases) para encontrar instaladores quando forem publicados. Você também pode executar o projeto pelo código-fonte ou [gerar seu próprio instalador](#testes-e-instaladores).
+1. Consulte a página de [Releases](https://github.com/dudumiranda3105/Orbit/releases) para verificar os instaladores publicados.
+2. Baixe o instalador NSIS (.exe) ou MSI (.msi) compatível com seu Windows.
+3. Abra o Orbit e faça login, se disponível, ou escolha usar sem conta.
+4. Na **Biblioteca**, adicione um jogo ou use **Configurações → Pastas** para detectar jogos locais.
+5. Em **Configurações → Contas e lojas**, conecte as integrações desejadas.
 
-Na primeira execução, abra a **Biblioteca** para adicionar um jogo ou vá a **Configurações → Pastas** para incluir diretórios de jogos e conquistas. As integrações ficam em **Configurações → Contas e lojas**.
+### Integrações
+
+| Origem | Funcionalidade | Configuração |
+| --- | --- | --- |
+| Steam | Biblioteca, identificação, tempo e conquistas | Conta Steam; chave Web API opcional para dados adicionais. |
+| Steam Families | Jogos compartilhados e identificação de membros | Conexão opcional por QR code. |
+| Epic Games / GOG Galaxy | Detecção de jogos instalados | Instalações locais das respectivas lojas. |
+| Pastas locais | Detecção, execução e acompanhamento de jogos | Adicione pastas ou executáveis. |
+| RetroAchievements | Histórico e conquistas retrô | Usuário e chave Web API. |
+| SteamGridDB | Pesquisa de capas alternativas | Chave API opcional. |
+| Discord | Rich Presence | Ative em Configurações → Discord. |
+
+A disponibilidade de dados depende das permissões de perfil, das APIs externas e dos formatos suportados.
+
+## Privacidade
+
+- A biblioteca, as sessões e as conquistas são armazenadas localmente em SQLite.
+- As chaves das integrações são guardadas no Gerenciador de Credenciais do Windows.
+- Login e sincronização de perfil online são opcionais; quando configurados, usam Supabase para os dados do perfil.
+- Discord vem desativado inicialmente. Ativá-lo com uma conta do Orbit pode tornar o avatar acessível por uma URL pública para a Rich Presence.
+- A identificação de jogos pode enviar nomes de jogos ou pastas à busca da Steam. O registro local de erros pode conter nomes de jogos e caminhos; revise-o antes de compartilhar. O envio de erros por webhook é opcional.
 
 ## Desenvolvimento
 
-O aplicativo usa Tauri 2 e Rust no desktop, React e TypeScript na interface e SQLite para armazenamento local.
+**Stack:** Tauri 2, Rust, React 19, TypeScript, Vite, SQLite e Supabase (opcional).
 
-### Executar pelo código-fonte
+### Requisitos
 
-Instale o Node.js 22.12 ou superior com npm, Rust com a toolchain MSVC, o Visual Studio Build Tools com **Desenvolvimento para desktop com C++** e o Microsoft Edge WebView2 Runtime.
+- Windows 10 ou 11, Node.js 22.12+ com npm.
+- Rust com toolchain MSVC e Visual Studio Build Tools com a carga de trabalho Desktop com C++.
+- Microsoft Edge WebView2 Runtime.
 
-```powershell
+~~~powershell
 git clone https://github.com/dudumiranda3105/Orbit.git
 cd Orbit
 npm ci
 npm run tauri dev
-```
+~~~
 
 ### Testes e instaladores
 
 | Tarefa | Comando |
 | --- | --- |
 | Testar a interface | `npm test` |
-| Testar o backend Rust | `cargo test --manifest-path src-tauri/Cargo.toml` |
-| Gerar instaladores para Windows | `npm run tauri build` |
+| Compilar a interface | `npm run build` |
+| Testar o backend | `cargo test --manifest-path src-tauri/Cargo.toml --locked` |
+| Gerar instaladores Windows | `npm run tauri build` |
 
-Os instaladores NSIS (`.exe`) e MSI (`.msi`) são gerados em `src-tauri/target/release/bundle/`.
+Os instaladores são gerados em `src-tauri/target/release/bundle/nsis/` e `src-tauri/target/release/bundle/msi/`. A distribuição inclui a aplicação, não jogos, ROMs ou credenciais pessoais.
 
 ### Login e perfil online
 
-Para habilitar cadastro, login e sincronização de perfil, copie `.env.example` para `.env.local` e preencha `VITE_SUPABASE_URL` e `VITE_SUPABASE_PUBLISHABLE_KEY` com os valores do seu projeto. Siga o [guia do Supabase](docs/supabase.md) para aplicar a migração e configurar a confirmação por e-mail.
+Copie `.env.example` para `.env.local` e configure `VITE_SUPABASE_URL` e `VITE_SUPABASE_PUBLISHABLE_KEY` com a URL e a chave pública do seu projeto. Siga o [guia do Supabase](docs/supabase.md) para aplicar as migrações e preparar a autenticação. Nunca use chaves `service_role` ou secret em variáveis `VITE_` destinadas ao consumidor.
 
 ## Contribuir
 
-Abra uma [issue](https://github.com/dudumiranda3105/Orbit/issues) para sugerir uma melhoria ou relatar um problema. Se for um erro, inclua as versões do Orbit e do Windows e os passos para reproduzi-lo.
+Encontrou um problema ou tem uma ideia? Abra uma [issue](https://github.com/dudumiranda3105/Orbit/issues) com sua versão do Orbit, versão do Windows e passos para reproduzir o problema. Remova dados pessoais de capturas e logs.
 
-Distribuído sob a [licença MIT](LICENSE).
+Distribuído sob a [licença MIT](LICENSE). Orbit é um projeto independente, sem afiliação às plataformas integradas.

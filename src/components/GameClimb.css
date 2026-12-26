@@ -1,0 +1,164 @@
+/* A Subida fica sobre a arte do jogo: as cores vêm de .gd-top (GameDetail.css). */
+.gd-climb {
+  margin-top: 46px;
+}
+.gd-plot {
+  position: relative;
+  border-radius: 12px;
+  touch-action: pan-y;
+}
+.gd-plot[tabindex] {
+  cursor: pointer;
+}
+.gd-plot:focus-visible {
+  outline: 2px solid var(--gd-ink);
+  outline-offset: 4px;
+}
+.gd-plot svg {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+}
+.gd-stop {
+  stop-color: var(--gd-light);
+}
+.gd-goal,
+.gd-rest {
+  fill: none;
+  stroke: var(--gd-ink);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}
+.gd-goal {
+  opacity: 0.32;
+  stroke-dasharray: 2 7;
+}
+.gd-rest {
+  opacity: 0.4;
+  stroke-dasharray: 3 8;
+}
+.gd-curve {
+  fill: none;
+  stroke: var(--gd-light);
+  stroke-width: 3.5;
+  stroke-linecap: round;
+  filter: drop-shadow(0 0 9px var(--gd-light));
+  stroke-dasharray: 1.01 2;
+}
+.gd-dot {
+  fill: #fff;
+}
+.gd-dot.gd-on {
+  filter: drop-shadow(0 0 8px #fff);
+}
+.gd-thread {
+  stroke: var(--gd-ink);
+  opacity: 0.4;
+}
+.gd-goal-label {
+  position: absolute;
+  right: 20px;
+  top: 30px;
+  font-size: 13px;
+  color: var(--gd-mute);
+}
+.gd-empty-climb {
+  position: absolute;
+  inset: 45% 20px auto;
+  text-align: center;
+  color: var(--gd-mute);
+  text-shadow: 0 1px 8px #000;
+}
+.gd-mark {
+  position: absolute;
+  display: flex;
+  flex-direction: column-reverse;
+  align-items: center;
+  gap: 7px;
+  transform: translate(-50%, calc(-100% - 12px));
+  font-size: 13px;
+  white-space: nowrap;
+  pointer-events: none;
+  text-shadow: 0 1px 8px #000;
+}
+.gd-mark > :first-child {
+  border-radius: 10px;
+  box-shadow: 0 0 0 2px #fff, 0 8px 26px #000a;
+}
+.gd-over .gd-mark {
+  opacity: 0.15;
+}
+.gd-pop {
+  position: absolute;
+  z-index: 3;
+  width: max-content;
+  max-width: 290px;
+  padding: 13px 15px;
+  border-radius: 15px;
+  translate: -50% 18px;
+  background: var(--gd-tip);
+  box-shadow: 0 0 0 1px var(--gd-tip-line), 0 16px 44px #000a;
+  pointer-events: none;
+}
+.gd-pop.gd-above {
+  translate: -50% calc(-100% - 14px);
+}
+.gd-pop b {
+  display: block;
+  font: 600 15px var(--head);
+}
+.gd-pop > span {
+  display: block;
+  margin: 3px 0 10px;
+  font-size: 13px;
+  color: var(--gd-mute);
+}
+.gd-pop > div {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.gd-pop img {
+  border-radius: 8px;
+}
+.gd-pop em {
+  margin-left: 4px;
+  font: 600 13px var(--head);
+  font-style: normal;
+}
+.gd-axis {
+  display: flex;
+  justify-content: space-between;
+  min-height: 20px;
+  padding-inline: 20px;
+  font-size: 13.5px;
+  color: var(--gd-mute);
+}
+.gd-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .gd-curve {
+    transition: stroke-dashoffset 1.9s 0.15s cubic-bezier(0.4, 0, 0.2, 1);
+  }
+  [data-reveal]:not([data-lit]) .gd-curve {
+    stroke-dashoffset: 1.01;
+  }
+  .gd-area,
+  .gd-rest,
+  .gd-dot {
+    transition: opacity 0.9s 1.3s;
+  }
+  [data-reveal]:not([data-lit]) :is(.gd-area, .gd-rest, .gd-dot) {
+    opacity: 0;
+  }
+  .gd-mark {
+    transition: opacity 0.25s;
+  }
+}

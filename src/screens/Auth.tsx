@@ -1,35 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { isTauri } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
-import {
-  ArrowRight,
-  CheckCircle,
-  Cloud,
-  EnvelopeSimple,
-  Eye,
-  EyeSlash,
-  Key,
-  LockSimple,
-  UploadSimple,
-  User,
-  WarningCircle,
-} from "../components/OrbitActionIcons";
+import { Button } from "../ui";
 import logo from "../assets/logo.png";
-import {
-  detectSteam,
-  getProfile,
-  getSettings,
-  pickImage,
-  setSecret,
-  setSettings,
-  syncNow,
-  updateProfile,
-  type LocalSteamUser,
-  type SteamDetection,
-  type SyncProgress,
-} from "../lib/api";
-import { background } from "../lib/media";
+import { listGames, pickImage, setSecret, setSettings, skipLocalSteam, syncNow, updateProfile } from "../lib/api";
 import {
   fetchCloudProfile,
   getStoredSession,
@@ -41,115 +15,177 @@ import {
   signInWithPassword,
   signUpWithPassword,
 } from "../lib/supabase";
-import { SourceIcon } from "../components/SourceIcon";
+import { prefersReducedMotion } from "../ui/motion";
 import { WindowControls } from "../components/WindowControls";
+import { AuthSky } from "./auth/AuthSky";
+import { BigInput, ErrorLine, PasswordInput } from "./auth/fields";
+import { PhotoStep } from "./auth/PhotoStep";
+import { RingStars, type Star } from "./auth/RingStars";
+import { SteamStep } from "./auth/SteamStep";
+import { SupabaseBox } from "./auth/SupabaseBox";
+import { GamesStep } from "./auth/GamesStep";
+import { PHASE_TEXT, Ready, Searching, SyncError, Welcome } from "./auth/SyncPanel";
+import { FLOWS, question, type Mode, type StepId } from "./auth/steps";
+import { useOrbitGames } from "./auth/useOrbitGames";
+import { useSteamSetup } from "./auth/useSteamSetup";
+import { useSyncProgress } from "./auth/useSyncProgress";
+import "./auth/Auth.css";
 
-type Mode = "login" | "signup";
-type Step = "auth" | "connect" | "syncing";
+type Phase = "form" | "confirm" | "sync" | "done";
+/** Primeiro passo que ainda dá para mudar depois que a conta existe. */
+const SETUP_START = FLOWS.signup.steps.indexOf("photo");
+/** Pontos de jogos no planeta quando a busca termina. */
+const PLANET_GAMES = 709;
+/** Logo depois de o passo aparecer nenhum envio vale: é sobra do clique anterior. */
+const SETTLE_MS = 250;
+/** Até aqui um clique repetido ainda é o clique duplo que trocou o passo. */
+const DOUBLE_CLICK_MS = 500;
+/** Quem entrou nunca espera mais que isto pela saudação. */
+const WELCOME_MAX_MS = 3000;
 
-const PHASE_TEXT: Record<SyncProgress["phase"], string> = {
-  stores: "Procurando jogos instalados na Steam…",
-  folders: "Verificando pastas de jogos locais…",
-  steam: "Importando biblioteca e conquistas da Steam…",
-  idle: "Tudo pronto!",
-};
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+function useSize() {
+  const ref = useRef<HTMLElement>(null);
+  const [size, setSize] = useState({ width: 1280, height: 800 });
+  useLayoutEffect(() => {
+    if (!ref.current || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) =>
+      setSize({ width: entry.contentRect.width, height: entry.contentRect.height }),
+    );
+    observer.observe(ref.current);
+    return () => observer.disconnect();
+  }, []);
+  return [ref, size] as const;
+}
 
 export function Auth({ onDone }: { onDone?: () => void }) {
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const existingCfg = getSupabaseConfig();
-  const [step, setStep] = useState<Step>(() =>
-    params.get("etapa") === "conectar" ? "connect" : "auth",
-  );
-  const [mode, setMode] = useState<Mode>("login");
-  const [username, setUsername] = useState(
-    () => getStoredSession()?.user.username || "",
-  );
-  const [onbAvatar, setOnbAvatar] = useState<string | null>(null);
-  const [onbBio, setOnbBio] = useState("");
-  const [email, setEmail] = useState("");
+  const [connecting] = useState(() => params.get("etapa") === "conectar");
+  const [mode, setMode] = useState<Mode>(connecting ? "signup" : "login");
+  const [index, setIndex] = useState(connecting ? SETUP_START : 0);
+  const [repeat, setRepeat] = useState(false);
+  const [created, setCreated] = useState(connecting);
+  const [phase, setPhase] = useState<Phase>("form");
+
+  const [username, setUsername] = useState(() => getStoredSession()?.user.username || "");
+  const [email, setEmail] = useState(() => (connecting ? getStoredSession()?.user.email || "" : ""));
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [showPass, setShowPass] = useState(false);
+  const [avatar, setAvatar] = useState<string | null>(null);
+  const [shapeChosen, setShapeChosen] = useState(false);
+  const [bio, setBio] = useState("");
+  const [apiKey, setApiKey] = useState("");
 
   const [showConfig, setShowConfig] = useState(false);
   const [supaUrl, setSupaUrl] = useState(existingCfg?.url ?? "");
   const [supaKey, setSupaKey] = useState(existingCfg?.anonKey ?? "");
   const [configured, setConfigured] = useState(Boolean(existingCfg));
 
-  const [steamInfo, setSteamInfo] = useState<SteamDetection | null>(null);
-  const [steamSelected, setSteamSelected] = useState(true);
-  const [selectedSteamId, setSelectedSteamId] = useState("");
-  const [steamLocked, setSteamLocked] = useState(false);
-  const [showSteamKey, setShowSteamKey] = useState(false);
-  const [steamApiKey, setSteamApiKey] = useState("");
-  const [syncError, setSyncError] = useState("");
-  const [syncProg, setSyncProg] = useState<SyncProgress>({
-    phase: "stores",
-    done: 0,
-    total: 0,
-    error: null,
-  });
-
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [syncError, setSyncError] = useState("");
+  const [games, setGames] = useState<number | null>(null);
+  const [steamSkipped, setSteamSkipped] = useState(false);
+  const [ringClosed, setRingClosed] = useState(false);
+  const finished = useRef(false);
+  const shownAt = useRef(0);
+  const primary = useRef<HTMLButtonElement>(null);
+  const wasBusy = useRef(false);
+  const [waiting, setWaiting] = useState(false);
 
-  useEffect(() => {
-    if (step !== "connect") return;
-    let active = true;
-    void Promise.all([
-      detectSteam().catch(() => null),
-      getSettings().catch(() => null),
-      getProfile().catch(() => null),
-    ]).then(([info, st, p]) => {
-      if (!active) return;
-      if (info) setSteamInfo(info);
-      const locked = Boolean(st?.steamLocked && st?.steamId);
-      setSteamLocked(locked);
-      const users = info?.users ?? [];
-      if (locked && st?.steamId) {
-        setSelectedSteamId(st.steamId);
-      } else if (st?.steamId && users.some((u) => u.steamId === st.steamId)) {
-        setSelectedSteamId(st.steamId);
-      } else if (users.length === 1) {
-        setSelectedSteamId(users[0].steamId);
-      } else if (users.length === 0 && info?.steamId) {
-        setSelectedSteamId(info.steamId);
-      } else if (st?.steamId) {
-        setSelectedSteamId(st.steamId);
-      }
-      if (p) {
-        if (!username && p.name && p.name !== "Jogador") setUsername(p.name);
-        if (p.avatar) setOnbAvatar(p.avatar);
-        if (p.bio) setOnbBio(p.bio);
-      }
-    });
-    return () => {
-      active = false;
-    };
-  }, [step]);
+  const sync = useSyncProgress(phase === "sync");
+  const steam = useSteamSetup(created, (profile) => {
+    // vindo das Configurações, o nome do perfil vale mais que o da sessão guardada
+    if ((connecting || !username) && profile.name && profile.name !== "Jogador") setUsername(profile.name);
+    if (profile.avatar) setAvatar(profile.avatar);
+    if (profile.bio) setBio(profile.bio);
+  });
+  const orbit = useOrbitGames(created);
+  const [screenRef, size] = useSize();
 
-  useEffect(() => {
-    if (step !== "syncing" || !isTauri()) return;
-    let active = true;
-    const p = listen<SyncProgress>("sync-progress", (e) => {
-      if (active) setSyncProg(e.payload);
-    });
-    return () => {
-      active = false;
-      void p.then((off) => off()).catch(() => {});
-    };
-  }, [step]);
+  const flow =
+    mode === "signup" && !orbit.available
+      ? { ...FLOWS.signup, steps: FLOWS.signup.steps.filter((id) => id !== "games") }
+      : FLOWS[mode];
+  const step = flow.steps[index];
+  const locked = created ? SETUP_START : 0;
 
-  function finish(target = "/") {
+  function finish(target: string) {
+    // "Entrar enquanto busca" deixa a sincronização viva: ela não pode navegar de novo.
+    if (finished.current) return;
+    finished.current = true;
     window.dispatchEvent(new Event("orbit-profile-updated"));
     notifyAuthChanged();
     if (onDone) onDone();
     else navigate(target, { replace: true });
   }
 
-  function handleSaveConfig() {
+  // Quem entrou vê a saudação e segue sozinho: a espera conta do anel fechado, com um teto.
+  useEffect(() => {
+    if (phase !== "done" || mode !== "login") return;
+    const id = setTimeout(() => finish("/"), WELCOME_MAX_MS);
+    return () => clearTimeout(id);
+  }, [phase, mode]);
+
+  useEffect(() => {
+    if (phase !== "done" || mode !== "login" || !ringClosed) return;
+    const id = setTimeout(() => finish("/"), prefersReducedMotion() ? 600 : 1800);
+    return () => clearTimeout(id);
+  }, [phase, mode, ringClosed]);
+
+  useLayoutEffect(() => {
+    shownAt.current = performance.now();
+  }, [mode, step, repeat, phase]);
+
+  // Passos sem campo: o foco vai para o botão principal. Depois de um envio que
+  // falhou (botão desligado perde o foco), volta para onde a pessoa responde.
+  useEffect(() => {
+    const returned = wasBusy.current && !busy;
+    wasBusy.current = busy;
+    if (phase !== "form" || busy) return;
+    const noField = step === "games" || (step === "steam" && steam.ready && steam.locked);
+    if (noField) return primary.current?.focus();
+    if (!returned) return;
+    const field = primary.current?.form?.querySelector<HTMLElement>('input:not([aria-hidden]), [role="radio"][tabindex="0"]');
+    (field ?? primary.current)?.focus();
+  }, [phase, step, busy, steam.ready, steam.locked]);
+
+  useEffect(() => {
+    if (phase !== "done" || mode !== "signup") return;
+    let alive = true;
+    listGames({ installedOnly: false, includeHidden: false, sort: "name" })
+      .then((list) => {
+        if (alive && Array.isArray(list)) setGames(list.length);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [phase, mode]);
+
+  function goTo(next: number) {
+    setError("");
+    setNotice("");
+    setRepeat(false);
+    setIndex(next);
+  }
+
+  function switchMode(next: Mode) {
+    setMode(next);
+    goTo(0);
+  }
+
+  function startSync() {
+    sync.reset();
+    setPhase("sync");
+  }
+
+  function saveConfig() {
     setError("");
     setNotice("");
     try {
@@ -158,158 +194,211 @@ export function Auth({ onDone }: { onDone?: () => void }) {
       setShowConfig(false);
       setNotice("Projeto Supabase configurado.");
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(message(e));
     }
   }
 
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    if (busy) return;
-    setError("");
-    setNotice("");
-
-    if (!email.trim() || !password) {
-      setError("Preencha e-mail e senha.");
-      return;
-    }
-
-    if (mode === "signup") {
-      if (!username.trim()) {
-        setError("Escolha um nome de usuário.");
-        return;
-      }
-      if (password.length < 6) {
-        setError("A senha precisa ter pelo menos 6 caracteres.");
-        return;
-      }
-      if (password !== confirm) {
-        setError("As senhas não coincidem.");
-        return;
-      }
-    }
-
-    if (!getSupabaseConfig() && !supaUrl.trim()) {
+  function hasConfig() {
+    if (getSupabaseConfig()) return true;
+    if (!supaUrl.trim() || !supaKey.trim()) {
       setShowConfig(true);
-      setError(
-        "Configure a URL e a chave pública do seu projeto Supabase abaixo.",
-      );
+      setError("Configure a URL e a chave pública do seu projeto Supabase abaixo.");
+      return false;
+    }
+    try {
+      saveSupabaseConfig({ url: supaUrl, anonKey: supaKey });
+      setConfigured(true);
+      return true;
+    } catch (e) {
+      setError(message(e));
+      return false;
+    }
+  }
+
+  async function signIn() {
+    const session = await signInWithPassword(email, password);
+    let name = session.user.username;
+    try {
+      const cloud = await fetchCloudProfile(session);
+      name = cloud?.username || name;
+      await updateProfile({ name, ...(cloud?.bio ? { bio: cloud.bio } : {}) });
+    } catch {
+      // best-effort
+    }
+    setUsername(name);
+    window.dispatchEvent(new Event("orbit-profile-updated"));
+    if (!isTauri()) return finish("/");
+    startSync();
+    try {
+      await syncNow();
+    } catch {
+      // proceed even if remote API key isn't set
+    }
+    setPhase("done");
+  }
+
+  async function createAccount() {
+    const res = await signUpWithPassword(email, password, username);
+    if (res.session) {
+      try {
+        const cloud = await fetchCloudProfile(res.session);
+        await updateProfile({ name: cloud?.username || res.session.user.username });
+      } catch {
+        // best-effort
+      }
+      window.dispatchEvent(new Event("orbit-profile-updated"));
+      setCreated(true);
+      goTo(SETUP_START);
+    } else if (res.needsConfirmation) {
+      setPassword("");
+      setConfirm("");
+      setPhase("confirm");
+    }
+  }
+
+  async function saveProfile() {
+    const name = username.trim();
+    const patch = {
+      ...(name ? { name } : {}),
+      ...(avatar ? { avatar } : {}),
+      ...(bio.trim() ? { bio: bio.trim() } : {}),
+      ...(shapeChosen ? { avatarShape: steam.shape } : {}),
+    };
+    if (Object.keys(patch).length === 0) return;
+    try {
+      await updateProfile(patch);
+      await saveCloudProfile({
+        ...(name ? { username: name } : {}),
+        ...(bio.trim() ? { bio: bio.trim() } : {}),
+      });
+    } catch {
+      // best-effort
+    }
+  }
+
+  async function leaveSteam(skip: boolean) {
+    setError("");
+    setSyncError("");
+    await saveProfile();
+    if (!skip && !steam.locked && !steam.selected.trim()) {
+      setError("Selecione qual conta da Steam será a sua conta principal.");
       return;
     }
+    setSteamSkipped(skip);
+    setWaiting(true);
+    const hasFolderStep = isTauri() && (await orbit.load());
+    setWaiting(false);
+    if (hasFolderStep) return goTo(index + 1);
+    await search(!skip, false);
+  }
 
-    if (!getSupabaseConfig() && supaUrl.trim() && supaKey.trim()) {
-      try {
-        saveSupabaseConfig({ url: supaUrl, anonKey: supaKey });
-        setConfigured(true);
-      } catch (cfgErr) {
-        setError(cfgErr instanceof Error ? cfgErr.message : String(cfgErr));
-        return;
+  /** As gravações da Steam só acontecem aqui, quando a busca começa. */
+  async function search(useSteam: boolean, useFolder: boolean) {
+    setSyncError("");
+    // sem isto o backend vincula sozinho a única conta deste PC
+    if (!useSteam && !steam.locked) await skipLocalSteam().catch(() => {});
+    if (!useSteam && !useFolder) return finish("/");
+    startSync();
+    try {
+      if (useSteam) {
+        const chosen = steam.selected.trim();
+        if (apiKey.trim()) await setSecret("steamApiKey", apiKey.trim());
+        if (!steam.locked && chosen) await setSettings({ steamId: chosen, steamLocked: true });
       }
+      await syncNow();
+      if (!isTauri()) return finish("/biblioteca");
+      setPhase("done");
+    } catch (e) {
+      setSyncError(message(e));
     }
+  }
 
+  async function createAndSearch() {
+    setError("");
+    await orbit.create();
+    await search(!steamSkipped, true);
+  }
+
+  async function run(task: () => Promise<void>) {
+    if (busy) return;
     setBusy(true);
     try {
-      if (mode === "login") {
-        const session = await signInWithPassword(email, password);
-        try {
-          const cloud = await fetchCloudProfile(session);
-          await updateProfile({
-            name: cloud?.username || session.user.username,
-            ...(cloud?.bio ? { bio: cloud.bio } : {}),
-          });
-        } catch {
-          // best-effort
-        }
-        window.dispatchEvent(new Event("orbit-profile-updated"));
-        if (isTauri()) {
-          setStep("syncing");
-          try {
-            await syncNow();
-          } catch {
-            // proceed even if remote API key isn't set
-          }
-          finish("/");
-        } else {
-          finish("/");
-        }
-      } else {
-        const res = await signUpWithPassword(email, password, username);
-        if (res.session) {
-          try {
-            const cloud = await fetchCloudProfile(res.session);
-            await updateProfile({
-              name: cloud?.username || res.session.user.username,
-            });
-          } catch {
-            // best-effort
-          }
-          window.dispatchEvent(new Event("orbit-profile-updated"));
-          setStep("connect");
-        } else if (res.needsConfirmation) {
-          setNotice(
-            "Conta criada! Confira seu e-mail para confirmar o cadastro e depois entre.",
-          );
-          setMode("login");
-          setPassword("");
-          setConfirm("");
-        }
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      await task();
+    } catch (e) {
+      setError(message(e));
     } finally {
       setBusy(false);
     }
   }
 
-  async function chooseOnbAvatar() {
+  /** A mensagem do que falta no passo da vez, ou vazio. */
+  function problem() {
+    if (step === "name" && !username.trim()) return "Escolha um nome de usuário.";
+    if (step === "email" && !email.trim()) return "Preencha e-mail e senha.";
+    if (step === "email" && !email.includes("@")) return "Informe um e-mail válido.";
+    if (step !== "password") return "";
+    if (!password) return "Preencha e-mail e senha.";
+    if (mode === "signup" && password.length < 6) return "A senha precisa ter pelo menos 6 caracteres.";
+    if (repeat && password !== confirm) return "As senhas não coincidem.";
+    return "";
+  }
+
+  const tooSoon = () => performance.now() - shownAt.current < SETTLE_MS;
+  /** O segundo clique de um clique duplo cai no botão do passo novo. */
+  const doubled = (e: MouseEvent) => e.detail > 1 && performance.now() - shownAt.current < DOUBLE_CLICK_MS;
+  const stray = (e: MouseEvent) => doubled(e) || tooSoon();
+
+  function onSubmitClick(e: MouseEvent) {
+    if (doubled(e)) e.preventDefault();
+  }
+
+  // Enter segurado não atravessa os passos.
+  function onKeyDownCapture(e: KeyboardEvent) {
+    if (e.key !== "Enter" || !e.repeat) return;
+    e.preventDefault();
+    e.stopPropagation();
+  }
+
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    if (busy || tooSoon()) return;
+    setError("");
+    setNotice("");
+    const missing = problem();
+    if (missing) return setError(missing);
+    if (index === 0 && !hasConfig()) return;
+    if (step === "password" && mode === "signup" && !repeat) return setRepeat(true);
+    if (step === "password") {
+      if (!hasConfig()) return;
+      return void run(mode === "login" ? signIn : createAccount);
+    }
+    if (step === "steam") return void run(() => leaveSteam(false));
+    if (step === "games") return void run(createAndSearch);
+    goTo(index + 1);
+  }
+
+  async function chooseAvatar() {
     try {
       const path = await pickImage("avatar");
-      if (path) setOnbAvatar(path);
+      if (path) setAvatar(path);
     } catch (e) {
       setError(String(e));
     }
   }
 
-  async function handleConnectSteam() {
+  function skipStep(e: MouseEvent) {
+    if (stray(e)) return;
+    if (step === "photo") return goTo(index + 1);
+    if (step === "steam") return void run(() => leaveSteam(true));
+    void run(() => search(!steamSkipped, false));
+  }
+
+  async function chooseFolder() {
     setError("");
-    setSyncError("");
-    const cleanName = username.trim();
-    if (cleanName || onbAvatar || onbBio.trim()) {
-      try {
-        await updateProfile({
-          ...(cleanName ? { name: cleanName } : {}),
-          ...(onbAvatar ? { avatar: onbAvatar } : {}),
-          ...(onbBio.trim() ? { bio: onbBio.trim() } : {}),
-        });
-        await saveCloudProfile({
-          ...(cleanName ? { username: cleanName } : {}),
-          ...(onbBio.trim() ? { bio: onbBio.trim() } : {}),
-        });
-      } catch {
-        // best-effort
-      }
-    }
-    if (!steamSelected) {
-      finish("/");
-      return;
-    }
-    const chosenId = selectedSteamId.trim() || steamInfo?.steamId || "";
-    if (!steamLocked && !chosenId) {
-      setError("Selecione qual conta da Steam será a sua conta principal.");
-      return;
-    }
-    setStep("syncing");
-    setSyncProg({ phase: "stores", done: 0, total: 0, error: null });
     try {
-      if (steamApiKey.trim()) {
-        await setSecret("steamApiKey", steamApiKey.trim());
-      }
-      if (!steamLocked && chosenId) {
-        await setSettings({ steamId: chosenId, steamLocked: true });
-      }
-      await syncNow();
-      finish("/biblioteca");
-    } catch (err) {
-      setSyncError(err instanceof Error ? err.message : String(err));
+      await orbit.choose();
+    } catch (e) {
+      setError(message(e));
     }
   }
 
@@ -318,517 +407,206 @@ export function Auth({ onDone }: { onDone?: () => void }) {
     finish("/");
   }
 
-  const syncPct =
-    syncProg.total > 0
-      ? Math.min(100, Math.round((syncProg.done / syncProg.total) * 100))
-      : undefined;
+  const ended = phase === "sync" || phase === "done";
+  const degrees = flow.marks.slice(0, flow.steps.length);
+  const marks = degrees.map((d) => degrees[0] - d);
+  const answered = ended ? flow.steps.length : phase === "confirm" ? 0 : index;
+  const last = marks[marks.length - 1];
+  const scene = {
+    start: degrees[0],
+    target:
+      phase === "done" ? 360
+        : phase === "sync" ? last + (352 - last) * sync.progress
+          : phase === "confirm" ? 0
+            : marks[index],
+    marks,
+    done: answered,
+    games:
+      phase === "done" ? PLANET_GAMES
+        : phase === "sync" ? Math.round(PLANET_GAMES * (1 - (1 - sync.progress) ** 1.6))
+          : 0,
+    ready: phase === "done",
+    follow: ended,
+  };
+
+  const account = steam.info?.users?.find((u) => u.steamId === steam.selected);
+  const starText: Record<StepId, string> = {
+    name: username || "nome",
+    email: email.trim() || "e-mail",
+    password: "senha",
+    photo: "foto",
+    steam: steamSkipped ? "sem Steam" : account?.personaName || steam.selected || "sem Steam",
+    games: orbit.folder ? "OrbitGames" : "sem pasta",
+  };
+  const stars: Star[] = flow.steps
+    .map((id, i) => ({ step: id, index: i, degrees: degrees[i], text: starText[id], disabled: ended || busy || i < locked }))
+    .filter((star) => phase !== "confirm" && star.index < answered && (!ended || star.step === "photo" || star.step === "games"));
+
+  const asked = question(mode, step);
+  const title = repeat ? "Digite a senha de novo" : asked.title;
+  const hint = repeat ? "Só para ter certeza." : asked.hint;
+  const canBack = repeat || (index > 0 && index - 1 >= locked);
+  const submitLabel =
+    waiting ? "Um momento…"
+      : busy && step === "password" ? (mode === "login" ? "Entrando…" : "Criando conta…")
+      : step === "games" && !orbit.folder ? "Criar e buscar meus jogos"
+        : index < flow.steps.length - 1 ? "Continuar"
+          : mode === "login" ? "Entrar"
+            : "Buscar meus jogos";
+
+  const welcome = username ? `Que bom te ver, ${username}` : "Que bom te ver";
+  const counted = games === null ? "" : ` ${games} ${games === 1 ? "jogo" : "jogos"} na sua Biblioteca.`;
+  const announcement =
+    phase === "sync" ? (syncError ? "" : `Ligando seus jogos. ${PHASE_TEXT[sync.info.phase]}.`)
+      : phase === "done" ? (mode === "login" ? welcome : "Seu Orbit está pronto." + counted)
+        : phase === "form" ? notice || (step === "steam" && !steam.ready ? "Procurando contas da Steam neste PC." : "")
+          : "";
 
   return (
-    <main className="auth-page">
+    <main className="auth" ref={screenRef} onKeyDownCapture={onKeyDownCapture}>
+      {/* sempre montada: o leitor só anuncia o que muda dentro de uma região que já existe */}
+      <p className="auth-sr" role="status">{announcement}</p>
       <div className="auth-drag" data-tauri-drag-region>
         <WindowControls floating />
       </div>
+      <AuthSky scene={scene} onClosed={() => setRingClosed(true)} />
+      <img className="auth-logo" src={logo} alt="Orbit" />
+      <RingStars stars={stars} size={size} avatar={avatar} shape={steam.shape} onPick={goTo} />
 
-      <section className="auth-shell">
-        <div className="auth-brand">
-          <img className="auth-logo" src={logo} alt="Orbit" />
-          <h1>Orbit</h1>
-          <p>
-            {step === "connect"
-              ? "Escolha a plataforma que deseja conectar agora."
-              : step === "syncing"
-                ? "Preparando sua biblioteca e capas…"
-                : "Sua biblioteca e conquistas em um só lugar."}
-          </p>
+      {phase === "confirm" && (
+        <div className="auth-panel">
+          <h1>Confirme seu e-mail</h1>
+          <p className="auth-hint">Mandamos um link para você. Abra o link e volte aqui para entrar.</p>
+          <div className="auth-actions">
+            <Button
+              variant="accent"
+              autoFocus
+              onClick={() => {
+                setPhase("form");
+                switchMode("login");
+              }}
+            >
+              Já confirmei
+            </Button>
+          </div>
         </div>
+      )}
 
-        {step === "auth" && (
-          <div className="auth-card card">
-            <div className="seg auth-seg" role="tablist" aria-label="Acesso">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={mode === "login"}
-                className={mode === "login" ? "on" : ""}
-                onClick={() => {
-                  setMode("login");
-                  setError("");
-                  setNotice("");
-                }}
-              >
-                Entrar
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={mode === "signup"}
-                className={mode === "signup" ? "on" : ""}
-                onClick={() => {
-                  setMode("signup");
-                  setError("");
-                  setNotice("");
-                }}
-              >
-                Criar conta
-              </button>
-            </div>
+      {phase === "sync" &&
+        (syncError ? (
+          <SyncError
+            message={syncError}
+            onBack={mode === "signup" ? () => { setSyncError(""); setPhase("form"); } : undefined}
+            onLibrary={() => finish("/biblioteca")}
+          />
+        ) : (
+          <Searching progress={sync.progress} info={sync.info} onSkip={() => finish(mode === "login" ? "/" : "/biblioteca")} />
+        ))}
 
-            <form
-              key={mode}
-              className="auth-form"
-              onSubmit={handleSubmit}
-              noValidate
-            >
-              {mode === "signup" && (
-                <div className="field">
-                  <label htmlFor="auth-user">Nome de usuário</label>
-                  <div className="auth-input">
-                    <User size={19} />
-                    <input
-                      id="auth-user"
-                      autoComplete="username"
-                      placeholder="Ex.: iSoft"
-                      value={username}
-                      onChange={(e) => setUsername(e.target.value)}
-                    />
-                  </div>
-                </div>
-              )}
+      {phase === "done" && (mode === "login" ? <Welcome name={username} /> : <Ready games={games} onOpen={() => finish("/biblioteca")} />)}
 
-              <div className="field">
-                <label htmlFor="auth-email">E-mail</label>
-                <div className="auth-input">
-                  <EnvelopeSimple size={19} />
-                  <input
-                    id="auth-email"
-                    type="email"
-                    autoComplete="email"
-                    placeholder="voce@exemplo.com"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                  />
-                </div>
-              </div>
+      {phase === "form" && (
+        <form className={"auth-panel" + (showConfig ? " config" : "")} key={`${mode}-${step}-${repeat}`} onSubmit={submit} noValidate>
+          <h1>{title}</h1>
+          {hint && <p className="auth-hint">{hint}</p>}
 
-              <div className="field">
-                <label htmlFor="auth-pass">Senha</label>
-                <div className="auth-input">
-                  <LockSimple size={19} />
-                  <input
-                    id="auth-pass"
-                    type={showPass ? "text" : "password"}
-                    autoComplete={
-                      mode === "login" ? "current-password" : "new-password"
-                    }
-                    placeholder={
-                      mode === "login" ? "Sua senha" : "Mínimo de 6 caracteres"
-                    }
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                  />
-                  <button
-                    type="button"
-                    className="auth-eye"
-                    aria-label={showPass ? "Ocultar senha" : "Mostrar senha"}
-                    onClick={() => setShowPass((v) => !v)}
-                  >
-                    {showPass ? <EyeSlash size={19} /> : <Eye size={19} />}
-                  </button>
-                </div>
-              </div>
-
-              {mode === "signup" && (
-                <div className="field">
-                  <label htmlFor="auth-confirm">Confirmar senha</label>
-                  <div className="auth-input">
-                    <LockSimple size={19} />
-                    <input
-                      id="auth-confirm"
-                      type={showPass ? "text" : "password"}
-                      autoComplete="new-password"
-                      placeholder="Repita a senha"
-                      value={confirm}
-                      onChange={(e) => setConfirm(e.target.value)}
-                    />
-                  </div>
-                </div>
-              )}
-
-              {error && <p role="alert">{error}</p>}
-              {notice && (
-                <p className="auth-notice" role="status">
-                  <CheckCircle size={18} weight="fill" />
-                  {notice}
-                </p>
-              )}
-
-              <button
-                type="submit"
-                className="btn acc auth-submit"
-                disabled={busy}
-              >
-                {busy
-                  ? mode === "login"
-                    ? "Entrando…"
-                    : "Criando conta…"
-                  : mode === "login"
-                    ? "Entrar no Orbit"
-                    : "Criar conta"}
-                <ArrowRight size={18} weight="bold" />
-              </button>
-            </form>
-
-            <div className="auth-cloud">
-              <button
-                type="button"
-                className="auth-link"
-                onClick={() => setShowConfig((v) => !v)}
-              >
-                <Cloud size={17} />
-                {configured
-                  ? "Projeto Supabase conectado (alterar)"
-                  : "Configurar projeto Supabase"}
-              </button>
-
-              {showConfig && (
-                <div className="auth-supa-box">
-                  <div className="field">
-                    <label htmlFor="supa-url">URL do projeto Supabase</label>
-                    <input
-                      id="supa-url"
-                      placeholder="https://seu-projeto.supabase.co"
-                      value={supaUrl}
-                      onChange={(e) => setSupaUrl(e.target.value)}
-                    />
-                  </div>
-                  <div className="field">
-                    <label htmlFor="supa-key">Chave pública (publishable/anon)</label>
-                    <input
-                      id="supa-key"
-                      type="password"
-                      autoComplete="off"
-                      placeholder="sb_publishable_..."
-                      value={supaKey}
-                      onChange={(e) => setSupaKey(e.target.value)}
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    className="btn soft sm"
-                    onClick={handleSaveConfig}
-                  >
-                    Salvar configuração Supabase
-                  </button>
-                </div>
-              )}
-            </div>
-
-            <div className="auth-footer">
-              <button
-                type="button"
-                className="auth-offline"
-                onClick={continueOffline}
-              >
-                Continuar sem conta (modo local)
-              </button>
-            </div>
-          </div>
-        )}
-
-        {step === "connect" && (
-          <div className="auth-card card connect-card">
-            <h2>Configuração inicial</h2>
-            <p className="connect-sub">
-              Personalize seu perfil e conecte sua biblioteca Steam.
-            </p>
-
-            <div className="onb-profile">
-              <div className="av onb-av" style={background(onbAvatar)}>
-                {!onbAvatar && (username[0] || "O")}
-              </div>
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div className="field">
-                  <label htmlFor="onb-name">Nome no perfil</label>
-                  <input
-                    id="onb-name"
-                    placeholder="Ex.: iSoft"
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                  />
-                </div>
-              </div>
-              <button
-                type="button"
-                className="btn soft sm"
-                onClick={() => void chooseOnbAvatar()}
-              >
-                <UploadSimple size={16} />
-                Foto
-              </button>
-            </div>
-
-            <div className="field" style={{ marginBottom: 18 }}>
-              <label htmlFor="onb-bio">Bio (opcional)</label>
-              <input
-                id="onb-bio"
-                placeholder="Ex.: Caçador de conquistas no PC"
-                value={onbBio}
-                onChange={(e) => setOnbBio(e.target.value)}
+          {step === "name" && (
+            <BigInput aria-label="Nome de usuário" autoComplete="nickname" placeholder="Seu nome" value={username} onChange={(e) => setUsername(e.target.value)} />
+          )}
+          {step === "email" && (
+            <BigInput aria-label="E-mail" type="email" autoComplete={mode === "login" ? "username" : "email"} placeholder="voce@exemplo.com" value={email} onChange={(e) => setEmail(e.target.value)} />
+          )}
+          {step === "password" && (
+            <>
+              <input className="auth-sr" type="email" autoComplete="username" value={email} readOnly tabIndex={-1} aria-hidden="true" />
+              <PasswordInput
+                key={repeat ? "repeat" : "password"}
+                aria-label={repeat ? "Repita a senha" : "Senha"}
+                autoComplete={mode === "login" ? "current-password" : "new-password"}
+                placeholder={repeat ? "A mesma senha" : mode === "login" ? "Sua senha" : "Sua senha nova"}
+                value={repeat ? confirm : password}
+                onChange={(e) => (repeat ? setConfirm : setPassword)(e.target.value)}
+                shown={showPass}
+                onToggle={() => setShowPass((v) => !v)}
               />
-            </div>
+            </>
+          )}
+          {step === "photo" && (
+            <PhotoStep
+              avatar={avatar}
+              shape={steam.shape}
+              bio={bio}
+              onPick={() => void chooseAvatar()}
+              onShape={(shape) => {
+                steam.setShape(shape);
+                setShapeChosen(true);
+              }}
+              onBio={setBio}
+            />
+          )}
+          {step === "steam" && (
+            <SteamStep
+              ready={steam.ready}
+              users={steam.info?.users ?? []}
+              locked={steam.locked}
+              selected={steam.selected}
+              apiKey={apiKey}
+              onSelect={(id) => {
+                steam.setSelected(id);
+                setError("");
+              }}
+              onApiKey={setApiKey}
+            />
+          )}
 
-            <div className="lbl">Conectar plataformas</div>
+          {step === "games" && (
+            <GamesStep suggestion={orbit.suggestion} folder={orbit.folder} disabled={busy} onOther={() => void chooseFolder()} />
+          )}
 
-            <button
-              type="button"
-              className={"platform-pick" + (steamSelected ? " on" : "")}
-              aria-pressed={steamSelected}
-              onClick={() => setSteamSelected((v) => !v)}
-            >
-              <div className="platform-ic">
-                <SourceIcon kind="steam" size={28} />
-              </div>
-              <div className="platform-tx">
-                <b>Steam</b>
-                <span>
-                  {steamInfo?.found
-                    ? (steamInfo.users?.length ?? 0) > 1
-                      ? `${steamInfo.users!.length} contas encontradas · ${steamInfo.installedCount} jogos no PC`
-                      : steamInfo.personaName
-                        ? `Conta detectada: ${steamInfo.personaName} · ${steamInfo.installedCount} jogos no PC`
-                        : `Steam detectada · ${steamInfo.installedCount} jogos no PC`
-                    : "Sincronize seus jogos instalados, horas e conquistas da Steam."}
-                </span>
-              </div>
-              <div className={"platform-check" + (steamSelected ? " on" : "")}>
-                {steamSelected && <CheckCircle size={22} weight="fill" />}
-              </div>
-            </button>
+          <ErrorLine message={error} />
+          {notice && <p className="auth-hint">{notice}</p>}
 
-            {steamSelected && (
-              <div className="connect-extra">
-                {steamLocked ? (
-                  <div className="steam-locked-box">
-                    <LockSimple size={18} weight="fill" />
-                    <div>
-                      <b>
-                        {steamInfo?.users?.find(
-                          (u) => u.steamId === selectedSteamId,
-                        )?.personaName || selectedSteamId}
-                      </b>
-                      <span>
-                        Conta principal vinculada (
-                        {selectedSteamId}).
-                      </span>
-                    </div>
-                  </div>
-                ) : (steamInfo?.users?.length ?? 0) > 0 ? (
-                  <div className="steam-users-wrap">
-                    <div className="lbl">
-                      Escolha sua conta principal da Steam
-                    </div>
-                    <div
-                      className="steam-users"
-                      role="radiogroup"
-                      aria-label="Conta principal da Steam"
-                    >
-                      {(steamInfo?.users ?? []).map((u: LocalSteamUser) => {
-                        const on = selectedSteamId === u.steamId;
-                        return (
-                          <button
-                            key={u.steamId}
-                            type="button"
-                            role="radio"
-                            aria-checked={on}
-                            className={"steam-user-opt" + (on ? " on" : "")}
-                            onClick={() => {
-                              setSelectedSteamId(u.steamId);
-                              setError("");
-                            }}
-                          >
-                            <div
-                              className="av steam-user-av"
-                              style={background(u.avatar)}
-                            >
-                              {!u.avatar &&
-                                (u.personaName[0] || u.accountName[0] || "S")}
-                            </div>
-                            <div className="steam-user-tx">
-                              <div className="steam-user-top">
-                                <b>{u.personaName || u.accountName}</b>
-                                {u.mostRecent && (
-                                  <span className="steam-tag">Recente</span>
-                                )}
-                              </div>
-                              <span>
-                                {u.accountName ? `@${u.accountName} · ` : ""}
-                                {u.steamId}
-                              </span>
-                            </div>
-                            <div
-                              className={
-                                "platform-check" + (on ? " on" : "")
-                              }
-                            >
-                              {on && <CheckCircle size={20} weight="fill" />}
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                    <p className="steam-lock-warn">
-                      <LockSimple size={15} weight="bold" />
-                      Você pode desvincular a conta nas Configurações.
-                    </p>
-                  </div>
-                ) : (
-                  <div className="steam-users-wrap">
-                    <div className="field">
-                      <label htmlFor="onb-steam-id">
-                        Perfil Steam principal (ID, link ou nome)
-                      </label>
-                      <input
-                        id="onb-steam-id"
-                        placeholder="Ex.: 76561199078333878 ou link do perfil"
-                        value={selectedSteamId}
-                        onChange={(e) => {
-                          setSelectedSteamId(e.target.value);
-                          setError("");
-                        }}
-                      />
-                    </div>
-                    <p className="steam-lock-warn">
-                      <LockSimple size={15} weight="bold" />
-                      Você pode desvincular a conta nas Configurações.
-                    </p>
-                  </div>
-                )}
-
-                <button
-                  type="button"
-                  className="auth-link"
-                  style={{ marginTop: 12 }}
-                  onClick={() => setShowSteamKey((v) => !v)}
-                >
-                  <Key size={16} />
-                  {showSteamKey
-                    ? "Ocultar chave da Steam Web API"
-                    : "Chave da Steam Web API (necessária para jogos não instalados)"}
-                </button>
-                {showSteamKey && (
-                  <div className="field" style={{ marginTop: 10 }}>
-                    <label htmlFor="onb-steam-key">Chave da Steam Web API</label>
-                    <input
-                      id="onb-steam-key"
-                      type="password"
-                      autoComplete="off"
-                      placeholder="Cole sua chave da Steam Web API"
-                      value={steamApiKey}
-                      onChange={(e) => setSteamApiKey(e.target.value)}
-                    />
-                  </div>
-                )}
-              </div>
+          <div className="auth-actions">
+            <Button ref={primary} type="submit" variant="accent" disabled={busy} onClick={onSubmitClick}>{submitLabel}</Button>
+            {canBack && (
+              <Button disabled={busy} onClick={() => (repeat ? goTo(index) : goTo(index - 1))}>Voltar</Button>
             )}
-
-            {error && <p role="alert">{error}</p>}
-
-            <button
-              type="button"
-              className="btn acc auth-submit"
-              style={{ marginTop: 18 }}
-              onClick={() => void handleConnectSteam()}
-            >
-              {steamSelected
-                ? steamLocked
-                  ? "Sincronizar Steam"
-                  : "Vincular conta principal e sincronizar"
-                : "Entrar no Orbit"}
-              <ArrowRight size={18} weight="bold" />
-            </button>
-
-            <div className="auth-footer">
-              <button
-                type="button"
-                className="auth-offline"
-                onClick={() => finish("/")}
-              >
-                Pular por enquanto
+            {(step === "photo" || step === "steam" || (step === "games" && !orbit.folder)) && (
+              <button type="button" className="auth-link" disabled={busy} onClick={skipStep}>
+                Agora não
               </button>
-            </div>
-          </div>
-        )}
-
-        {step === "syncing" && (
-          <div className="auth-card card sync-card" role="status">
-            <div className="sync-card-head">
-              <SourceIcon kind="steam" size={28} />
-              <div>
-                <h2>
-                  {syncError ? "Aviso na sincronização" : "Sincronizando Steam"}
-                </h2>
-                <p>
-                  {syncError
-                    ? "Os jogos instalados foram lidos, mas houve um aviso ao buscar horas e conquistas:"
-                    : PHASE_TEXT[syncProg.phase] || "Lendo seus jogos…"}
-                </p>
-              </div>
-            </div>
-            {syncError ? (
-              <>
-                <p role="alert" className="sync-err-box">
-                  <WarningCircle size={18} weight="fill" />
-                  <span>{syncError}</span>
-                </p>
-                <div className="sync-err-actions">
-                  <button
-                    type="button"
-                    className="btn soft sm"
-                    onClick={() => {
-                      setSyncError("");
-                      setStep("connect");
-                    }}
-                  >
-                    Voltar
-                  </button>
-                  <button
-                    type="button"
-                    className="btn acc sm"
-                    onClick={() => finish("/biblioteca")}
-                  >
-                    Ir para a biblioteca
-                    <ArrowRight size={16} weight="bold" />
-                  </button>
-                </div>
-              </>
-            ) : (
-              <>
-                <div
-                  className="sync-track"
-                  role="progressbar"
-                  aria-valuenow={syncPct}
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                >
-                  <b
-                    className={syncPct === undefined ? "indeterminate" : ""}
-                    style={
-                      syncPct !== undefined
-                        ? { width: syncPct + "%" }
-                        : undefined
-                    }
-                  />
-                </div>
-                {syncProg.total > 0 && (
-                  <small className="sync-count">
-                    {syncProg.done} de {syncProg.total}
-                  </small>
-                )}
-              </>
             )}
           </div>
-        )}
-      </section>
+
+          {index === 0 && (
+            <p className="auth-switch">
+              {mode === "signup" ? "Já tem conta?" : "Ainda não tem conta?"}{" "}
+              <button type="button" disabled={busy} onClick={() => switchMode(mode === "signup" ? "login" : "signup")}>
+                {mode === "signup" ? "Entrar" : "Criar conta"}
+              </button>
+            </p>
+          )}
+
+          {index === 0 && (!configured || import.meta.env.DEV) && (
+            <SupabaseBox
+              open={showConfig}
+              configured={configured}
+              url={supaUrl}
+              anonKey={supaKey}
+              onToggle={() => setShowConfig((v) => !v)}
+              onUrl={setSupaUrl}
+              onKey={setSupaKey}
+              onSave={saveConfig}
+            />
+          )}
+        </form>
+      )}
+
+      {phase === "form" && index === 0 && (
+        <button type="button" className="auth-link auth-local" onClick={continueOffline}>
+          Usar sem conta, só neste PC
+        </button>
+      )}
     </main>
   );
 }

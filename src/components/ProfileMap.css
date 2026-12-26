@@ -1,0 +1,66 @@
+.pf-map p {
+  margin: 6px 0 16px;
+  color: var(--mute);
+  font-size: 14px;
+  min-height: 21px;
+}
+.pf-map p b {
+  color: var(--ink);
+  font-weight: 600;
+}
+.pf-map [data-reveal] > svg {
+  display: block;
+  width: 100%;
+  overflow: visible;
+}
+.pf-map g path {
+  fill: var(--accent-text);
+}
+.pf-off {
+  fill: var(--mute);
+  opacity: 0.38;
+}
+.pf-today {
+  fill: none;
+  stroke: var(--accent-text);
+  stroke-width: 1.2;
+  opacity: 0.8;
+}
+.pf-map g.hot path {
+  opacity: 1 !important;
+  filter: drop-shadow(0 0 6px var(--accent-text));
+}
+.pf-map g.hot .pf-off {
+  fill: var(--ink);
+  opacity: 1;
+}
+.pf-map text {
+  fill: var(--mute);
+  font: 12px var(--body), sans-serif;
+}
+.pf-map-empty {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  margin-top: 14px;
+  color: var(--mute);
+  font-size: 13px;
+}
+.pf-map-empty > svg {
+  flex: none;
+  color: var(--accent-text);
+}
+.pf-map-empty b {
+  display: block;
+  color: var(--ink);
+  font: 600 14px var(--head), sans-serif;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .pf-map g {
+    transition: opacity 0.5s calc(var(--pf-i) * 40ms);
+  }
+  .pf-map [data-reveal]:not([data-lit]) g {
+    opacity: 0;
+  }
+}

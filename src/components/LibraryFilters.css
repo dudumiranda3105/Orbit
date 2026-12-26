@@ -1,0 +1,431 @@
+/* Tela da Biblioteca: o céu da família ocupa a largura toda. */
+#biblioteca .lib-top {
+  padding-bottom: 26px;
+}
+#biblioteca .lib-sky {
+  overflow-x: clip;
+}
+#biblioteca .lib-body {
+  position: relative;
+  z-index: 3;
+  padding-top: 4px;
+}
+
+/* Filtros da Biblioteca. */
+.lf-panel {
+  position: relative;
+  z-index: 5;
+  font-size: 14px;
+  line-height: 1.45;
+}
+.lf-panel button {
+  padding: 0;
+  cursor: pointer;
+}
+.lf-panel button:not(:disabled):hover {
+  filter: none;
+  text-decoration: none;
+}
+.lf-panel button:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+.lf-sp {
+  margin-left: auto;
+}
+.lf-i {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* luas: uma por filtro de progresso */
+.lf-moons {
+  display: flex;
+  justify-content: center;
+  gap: clamp(18px, 3.4vw, 52px);
+}
+.lf-panel .lf-moons button {
+  display: grid;
+  justify-items: center;
+  width: 128px;
+  color: var(--mute);
+}
+.lf-panel .lf-moons button:is(:hover, [aria-pressed="true"]) {
+  color: var(--ink);
+}
+.lf-moons b {
+  font: 600 14.5px/1.4 var(--head);
+}
+.lf-moons small {
+  min-height: 1.45em;
+  color: var(--mute);
+  font: 400 12.5px var(--body);
+  font-variant-numeric: tabular-nums;
+}
+.lf-moons i {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 58px;
+  height: 58px;
+  margin-bottom: 5px;
+}
+/* arco que fecha em volta da lua escolhida; em SVG porque o degradê cônico travava a primeira vez */
+.lf-ring {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke: var(--accent-text);
+  stroke-width: 2.25;
+  stroke-linecap: butt;
+  /* folga na volta: sem ela sobra um ponto apagado e uma falha aceso */
+  stroke-dasharray: 1.02 2;
+  stroke-dashoffset: 1.02;
+  /* o círculo do SVG começa às 3h: o arco começa embaixo, à esquerda */
+  transform: rotate(110deg);
+}
+.lf-moons [aria-pressed="true"] .lf-ring {
+  stroke-dashoffset: 0;
+}
+.lf-moons i::after {
+  content: "";
+  position: absolute;
+  inset: -26px;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--accent-text) 26%, transparent), transparent);
+  opacity: 0;
+  pointer-events: none;
+}
+.lf-moons [aria-pressed="true"] i::after {
+  opacity: 1;
+}
+.lf-moon {
+  position: relative;
+  z-index: 1;
+  width: 46px;
+  height: 46px;
+  overflow: visible;
+  opacity: 0.55;
+}
+.lf-moons button:is(:hover, [aria-pressed="true"]) .lf-moon {
+  opacity: 1;
+}
+.lf-moons [aria-pressed="true"] .lf-moon {
+  transform: scale(1.08);
+}
+.lf-lit {
+  fill: var(--accent-text);
+}
+.lf-dark {
+  fill: var(--surface2);
+  stroke: var(--mute);
+  stroke-width: 1.2;
+}
+.lf-orbit {
+  fill: none;
+  stroke: var(--accent-text);
+  stroke-width: 1.6;
+  opacity: 0.75;
+}
+.lf-crater {
+  fill: #000;
+  opacity: 0.2;
+}
+
+/* barra: lojas, chips, busca, ordenação e tamanho das capas */
+.lf-bar {
+  position: relative;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 10px 18px;
+  margin-top: 20px;
+}
+.lf-stores,
+.lf-chips {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.lf-panel .lf-stores button {
+  display: flex;
+  align-items: center;
+  height: 38px;
+  padding: 0 10px;
+  border-radius: 99px;
+  color: var(--mute);
+  font: 600 14px var(--head);
+}
+.lf-panel .lf-stores button:hover {
+  color: var(--ink);
+}
+.lf-panel .lf-stores button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--ink) 12%, transparent);
+  color: var(--ink);
+}
+.lf-stores svg {
+  flex: none;
+  width: 19px;
+  height: 19px;
+}
+/* coluna de 0fr a 1fr: o nome abre sem medir largura */
+.lf-stores span {
+  display: grid;
+  grid-template-columns: 0fr;
+  opacity: 0;
+}
+.lf-stores em {
+  min-width: 0;
+  overflow: hidden;
+  font-style: normal;
+  white-space: nowrap;
+}
+.lf-stores [aria-pressed="true"] span {
+  grid-template-columns: 1fr;
+  padding-left: 8px;
+  opacity: 1;
+}
+.lf-panel .lf-chip {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 99px;
+  color: var(--mute);
+  font: 500 13.5px var(--head);
+  white-space: nowrap;
+}
+.lf-panel .lf-chip:hover {
+  color: var(--ink);
+}
+.lf-panel .lf-chip[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--on-accent);
+  /* a borda separa a pílula do fundo */
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-text) 45%, transparent);
+}
+
+.lf-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 36px;
+  padding: 0 13px;
+  border-radius: 99px;
+  background: var(--surface2);
+  color: var(--mute);
+}
+.lf-search:focus-within {
+  box-shadow: 0 0 0 1.5px var(--accent-text);
+  color: var(--accent-text);
+}
+.lf-search input {
+  width: 126px;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--ink);
+  text-overflow: ellipsis;
+}
+.lf-search:focus-within input {
+  width: 160px;
+}
+.lf-search circle {
+  transform-origin: 7px 7px;
+}
+.lf-search:focus-within circle {
+  transform: scale(1.15);
+}
+
+.lf-sort {
+  position: relative;
+}
+.lf-panel .lf-ghost {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 13px;
+  border-radius: 99px;
+  background: var(--surface2);
+  font: 500 13.5px var(--head), sans-serif;
+}
+.lf-sort.open .lf-caret {
+  transform: rotate(180deg);
+}
+.lf-menu {
+  position: absolute;
+  top: 44px;
+  right: 0;
+  min-width: 170px;
+  padding: 6px;
+  border-radius: 16px;
+  background: var(--surface2);
+  box-shadow: 0 14px 40px #0009;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-8px) scale(0.94);
+  transform-origin: 80% 0;
+}
+.lf-sort.open .lf-menu {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+}
+.lf-panel .lf-menu button {
+  display: block;
+  width: 100%;
+  padding: 8px 12px;
+  border-radius: 10px;
+  text-align: left;
+  font: 500 13.5px var(--head), sans-serif;
+}
+.lf-panel .lf-menu button:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+}
+.lf-menu button:focus-visible {
+  outline-offset: -2px;
+}
+.lf-panel .lf-menu button[aria-checked="true"] {
+  color: var(--accent-text);
+}
+
+.lf-dens {
+  display: flex;
+  position: relative;
+  height: 36px;
+  padding: 3px;
+  border-radius: 99px;
+  background: var(--surface2);
+}
+.lf-panel .lf-dens button {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  border-radius: 99px;
+  color: var(--mute);
+}
+.lf-panel .lf-dens button[aria-pressed="true"] {
+  color: var(--on-accent);
+}
+.lf-dots {
+  width: 16px;
+  height: 16px;
+  fill: currentColor;
+}
+
+.lf-phases {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  position: relative;
+}
+.lf-panel .lf-phase {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 34px;
+  padding: 0 12px;
+  font: 500 13.5px var(--head), sans-serif;
+  color: var(--mute);
+}
+.lf-panel .lf-phase:is(:hover, [aria-pressed="true"]) {
+  color: var(--ink);
+}
+
+.lf-fold {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  visibility: hidden;
+}
+.lf-fold.on {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  visibility: visible;
+}
+.lf-fold > div {
+  min-height: 0;
+  overflow: hidden;
+}
+.lf-fold .lf-phases {
+  padding-top: 10px;
+}
+
+/* menos espaço para tudo caber em uma linha */
+@media (max-width: 1240px) {
+  .lf-bar {
+    gap: 10px;
+  }
+  .lf-search input {
+    width: 92px;
+  }
+  .lf-search:focus-within input {
+    width: 112px;
+  }
+}
+@media (max-width: 1140px) {
+  .lf-chip span {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .lf-panel .lf-moons button,
+  .lf-panel .lf-stores button,
+  .lf-panel .lf-chip,
+  .lf-panel .lf-phase {
+    transition: color 0.25s, background-color 0.25s;
+  }
+  .lf-ring {
+    transition: stroke-dashoffset 0.75s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .lf-moons i::after {
+    transition: opacity 0.5s;
+  }
+  .lf-moon {
+    transition: opacity 0.3s, transform 0.5s cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+  .lf-moons button:not([aria-pressed="true"]):hover .lf-moon {
+    transform: rotate(-12deg) scale(1.06);
+  }
+  .lf-stores span {
+    transition: grid-template-columns 0.4s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.3s,
+      padding-left 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .lf-search {
+    transition: box-shadow 0.2s, color 0.2s;
+  }
+  .lf-search input {
+    transition: width 0.45s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .lf-search circle {
+    transition: transform 0.4s cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+  .lf-caret {
+    transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .lf-menu {
+    transition: opacity 0.18s, transform 0.32s cubic-bezier(0.16, 1, 0.3, 1), visibility 0s 0.2s;
+  }
+  .lf-sort.open .lf-menu {
+    transition-delay: 0s;
+  }
+  .lf-fold {
+    transition: grid-template-rows 0.42s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.3s, visibility 0s 0.42s;
+  }
+  .lf-fold.on {
+    transition-delay: 0s;
+  }
+}

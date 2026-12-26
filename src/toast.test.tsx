@@ -1,7 +1,12 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Toast, type ToastAchievement } from "./toast";
+
+vi.mock("@tauri-apps/api/core", () => ({
+  convertFileSrc: (path: string) => "asset://" + path,
+  isTauri: () => false,
+}));
 
 afterEach(cleanup);
 
@@ -17,101 +22,80 @@ const baseAch: ToastAchievement = {
   unlockedAt: 1,
   origin: "steam",
   globalPct: 9.7,
-  gameUnlocked: 27,
+  gameUnlocked: 26,
   gameTotal: 44,
 };
 
 describe("Toast", () => {
-  it("exibe conquista Steam com percentual, régua de progresso e contagem", () => {
+  it("mostra nome, jogo, contagem, raridade e o horizonte de estrelas", () => {
     const { container } = render(<Toast ach={baseAch} />);
-
-    expect(screen.getByText("Conquista desbloqueada")).toBeTruthy();
+    expect(screen.getByRole("status")).toBeTruthy();
     expect(screen.getByText("Efficient pioneering")).toBeTruthy();
     expect(screen.getByText("Satisfactory")).toBeTruthy();
-    expect(screen.getByText("9,7%")).toBeTruthy();
-    expect(screen.getByText("dos jogadores")).toBeTruthy();
-    expect(screen.getByText("27 de 44 neste jogo")).toBeTruthy();
-    expect(screen.getByText("faltam 17")).toBeTruthy();
-
-    const ticks = container.querySelectorAll(".bar i");
-    expect(ticks.length).toBe(44);
-    expect(container.querySelectorAll(".bar i.on").length).toBe(26);
-    expect(container.querySelectorAll(".bar i.new").length).toBe(1);
-    expect(ticks[26].classList.contains("new")).toBe(true);
+    expect(screen.getByText("26 de 44, faltam 18")).toBeTruthy();
+    expect(screen.getByText("9,7% dos jogadores")).toBeTruthy();
+    expect(container.querySelectorAll("circle")).toHaveLength(26);
+    expect(container.querySelectorAll("circle.on")).toHaveLength(14);
+    expect(container.querySelectorAll("circle.new")).toHaveLength(1);
+    expect(container.querySelector(".toast-comet")).not.toBeNull();
   });
 
-  it("deixa o lado direito vazio quando é emulador ou sem globalPct", () => {
-    const { container, rerender } = render(
-      <Toast
-        ach={{
-          ...baseAch,
-          origin: "emu",
-          globalPct: null,
-          gameUnlocked: 5,
-          gameTotal: 6,
-        }}
-      />,
+  it("mostra a porcentagem em emulador e some sem raridade", () => {
+    const { rerender } = render(
+      <Toast ach={{ ...baseAch, origin: "emu", gameUnlocked: 5, gameTotal: 6 }} />,
     );
-
-    expect(container.querySelector(".rar")).toBeNull();
-    expect(screen.queryByText("dos jogadores")).toBeNull();
+    expect(screen.getByText("9,7% dos jogadores")).toBeTruthy();
+    expect(screen.getByText("5 de 6, falta 1")).toBeTruthy();
+    rerender(<Toast ach={{ ...baseAch, globalPct: null }} />);
     expect(screen.queryByText(/%/)).toBeNull();
-    expect(screen.getByText("5 de 6 neste jogo")).toBeTruthy();
-    expect(screen.getByText("falta 1")).toBeTruthy();
-
-    rerender(
-      <Toast ach={{ ...baseAch, origin: "steam", globalPct: null }} />,
-    );
-    expect(container.querySelector(".rar")).toBeNull();
   });
 
-  it("mostra Órbita fechada ao desbloquear a última conquista do jogo", () => {
-    const { container } = render(
-      <Toast ach={{ ...baseAch, gameUnlocked: 44, gameTotal: 44 }} />,
-    );
-
-    expect(screen.getByText("44 de 44 neste jogo")).toBeTruthy();
-    const done = screen.getByText("Órbita fechada");
-    expect(done.classList.contains("done")).toBe(true);
-    expect(container.querySelectorAll(".bar i.on").length).toBe(43);
-    expect(container.querySelectorAll(".bar i.new").length).toBe(1);
+  it("fecha a órbita na última conquista", () => {
+    const { container } = render(<Toast ach={{ ...baseAch, gameUnlocked: 44 }} />);
+    expect(screen.getByText("44 de 44, órbita fechada")).toBeTruthy();
+    expect(container.querySelector(".toast")!.classList.contains("full")).toBe(true);
   });
 
-  it("limita a régua a 60 tracinhos mantendo proporção e último como .new", () => {
-    const { container } = render(
-      <Toast ach={{ ...baseAch, gameUnlocked: 60, gameTotal: 120 }} />,
-    );
-
-    const ticks = container.querySelectorAll(".bar i");
-    expect(ticks.length).toBe(60);
-    expect(container.querySelectorAll(".bar i.on").length).toBe(29);
-    expect(container.querySelectorAll(".bar i.new").length).toBe(1);
-    expect(ticks[29].classList.contains("new")).toBe(true);
+  it("no agrupado e sem total o horizonte é decorativo e não há números", () => {
+    const grouped = {
+      ...baseAch,
+      id: -1,
+      name: "7 conquistas desbloqueadas",
+      origin: null,
+    };
+    for (const ach of [grouped, { ...baseAch, gameTotal: 0 }]) {
+      const { container, unmount } = render(<Toast ach={ach} />);
+      expect(screen.getByText(ach.name)).toBeTruthy();
+      expect(container.querySelector(".toast-foot")).toBeNull();
+      expect(container.querySelector("circle.on, circle.new, .toast-comet")).toBeNull();
+      expect(container.querySelectorAll("circle")).toHaveLength(26);
+      unmount();
+    }
   });
 
-  it("aviso agrupado não mostra rótulo de conquista, raridade nem régua", () => {
-    const { container } = render(
-      <Toast
-        ach={{
-          id: -1,
-          gameId: 0,
-          apiName: "",
-          gameName: "Orbit",
-          name: "7 conquistas desbloqueadas",
-          description: "",
-          icon: null,
-          iconGray: null,
-          unlockedAt: 1,
-          origin: null,
-          globalPct: null,
-        }}
-      />,
-    );
+  it("usa troféu sem ícone ou com ícone quebrado", () => {
+    const { container, unmount } = render(<Toast ach={baseAch} />);
+    expect(container.querySelector(".toast-noicon svg")).not.toBeNull();
+    unmount();
+    const broken = render(<Toast ach={{ ...baseAch, icon: "C:\\icone.png" }} />).container;
+    const img = broken.querySelector<HTMLImageElement>(".toast-icon > img")!;
+    expect(img.getAttribute("src")).toBe("asset://C:\\icone.png");
+    fireEvent.error(img);
+    expect(broken.querySelector(".toast-icon > img")).toBeNull();
+    expect(broken.querySelector(".toast-noicon svg")).not.toBeNull();
+  });
 
-    expect(screen.getByText("7 conquistas desbloqueadas")).toBeTruthy();
-    expect(screen.getByText("Orbit")).toBeTruthy();
-    expect(screen.queryByText("Conquista desbloqueada")).toBeNull();
-    expect(container.querySelector(".rar")).toBeNull();
-    expect(container.querySelector(".bar")).toBeNull();
+  it("põe a arte do jogo no topo e a tira se não vier ou quebrar", () => {
+    const { container, unmount } = render(<Toast ach={baseAch} />);
+    expect(container.querySelector(".toast-art")).toBeNull();
+    unmount();
+    const web = render(<Toast ach={baseAch} hero="https://exemplo/hero.jpg" />).container;
+    const art = web.querySelector<HTMLImageElement>(".toast-art")!;
+    expect(art.getAttribute("src")).toBe("https://exemplo/hero.jpg");
+    fireEvent.error(art);
+    expect(web.querySelector(".toast-art")).toBeNull();
+    cleanup();
+    const local = render(<Toast ach={baseAch} hero="D:\arte.jpg" />).container;
+    expect(local.querySelector(".toast-art")!.getAttribute("src")).toBe("asset://D:\\arte.jpg");
   });
 });

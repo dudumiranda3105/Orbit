@@ -1,83 +1,98 @@
 <p align="center">
-  <img src="docs/images/orbit-capa.png" alt="Orbit — game library and achievement tracker for Windows. The home screen shows Satisfactory and its achievement progress." width="1440">
+  <img src="src-tauri/icons/128x128@2x.png" alt="Orbit logo" width="128">
 </p>
 
+<h1 align="center">Orbit</h1>
+<p align="center">Your game library, play sessions, and achievements in one place.</p>
 <p align="center">
-  <a href="#getting-started"><img src="https://img.shields.io/badge/Try%20it%20on%20Windows-6544BB?style=for-the-badge" alt="Try it on Windows"></a>
+  <a href="https://github.com/dudumiranda3105/Orbit/releases"><img alt="Releases" src="https://img.shields.io/github/v/release/dudumiranda3105/Orbit?label=Downloads&amp;color=6544BB"></a>
+  <img alt="Windows" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4">
+  <img alt="MIT license" src="https://img.shields.io/badge/license-MIT-green">
 </p>
-
-<p align="center">
-  <img alt="Rust" src="https://img.shields.io/badge/Rust-25252B?logo=rust&amp;logoColor=white">
-  <img alt="Tauri 2" src="https://img.shields.io/badge/Tauri%202-25252B?logo=tauri&amp;logoColor=FFC131">
-  <img alt="React" src="https://img.shields.io/badge/React-25252B?logo=react&amp;logoColor=61DAFB">
-  <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-25252B?logo=typescript&amp;logoColor=79B8FF">
-  <img alt="SQLite" src="https://img.shields.io/badge/SQLite-25252B?logo=sqlite&amp;logoColor=8CD4FF">
-</p>
-
 <p align="center"><a href="README.md" lang="pt-BR">Português (Brasil)</a> · <strong>English</strong></p>
 
-## What Orbit does
+## What is Orbit?
 
-Bring together games from **Steam, Epic Games, GOG Galaxy, and local folders**. Launch them from Orbit and see what you played, how long you played, and which achievements you unlocked.
+Orbit is a Windows game launcher and achievement tracker with a space-inspired interface. Bring games from different sources together, track your progress, and customize your profile. The local library works without an account.
 
-- **Unified library** — detect installed games, add executables, and organize your collection with filters and custom covers.
-- **Play history** — track hours played, review recent sessions, and see your progress in each game.
-- **Achievements** — get unlock notifications, import data through the Steam Web API, and read local files in Goldberg, CODEX, and RUNE formats.
+## Features
 
-<details>
-<summary>See Orbit in action</summary>
-
-### Home
-
-![Orbit home screen featuring Satisfactory and recently played games](docs/images/orbit-inicio.png)
-
-### Library
-
-![Orbit library grid with source filters and achievement progress](docs/images/orbit-biblioteca.png)
-
-The screenshots show the Portuguese interface with demo data.
-
-</details>
+- **Unified library:** Steam, Steam Families, Epic Games, GOG Galaxy, local folders, manually added executables, and RetroAchievements history.
+- **Game identification:** Steam metadata search, manual matching, and grouping multiple sources for the same game.
+- **Playtime:** local session tracking, history, recent activity, and available playtime imported from Steam.
+- **Achievements:** per-game progress, unlock diary, yearly recap, completed games, and games close to completion.
+- **Notifications:** new unlock alerts with sound, progress, and rarity when available; compatible local achievement files, including Goldberg, CODEX, and RUNE formats.
+- **RetroAchievements:** optional connection to import retro game progress, achievements, and activity. No emulators or ROMs are included.
+- **Customization:** covers, icons, accent colors, favorites, avatar, and a profile with statistics and PC setup information.
+- **Discord:** optional Rich Presence showing the current game and session progress.
+- **OrbitGames:** optional folder for organizing and detecting games outside stores.
 
 ## Getting started
 
-Orbit runs on **Windows 10 and 11**. You can use the local library without an account.
+Version **0.5.0** is an early release; features and integrations may change. The application interface is in Brazilian Portuguese.
 
-Check [Releases](https://github.com/dudumiranda3105/Orbit/releases) for installers when they are available. You can also run Orbit from source or [build an installer](#tests-and-installers).
+1. Check [Releases](https://github.com/dudumiranda3105/Orbit/releases) for published installers.
+2. Download the NSIS (.exe) or MSI (.msi) installer for your Windows PC.
+3. Open Orbit and sign in if available, or continue without an account.
+4. Add a game in **Biblioteca** (Library), or use **Configurações → Pastas** (Settings → Folders) to detect local games.
+5. Connect integrations in **Configurações → Contas e lojas** (Settings → Accounts and stores).
 
-On your first launch, open **Biblioteca** (Library) to add a game, or open **Configurações → Pastas** (Settings → Folders) to add game and achievement directories. Integrations are under **Configurações → Contas e lojas** (Settings → Accounts and stores).
+### Integrations
+
+| Source | Functionality | Setup |
+| --- | --- | --- |
+| Steam | Library, identification, playtime, and achievements | Steam account; optional Web API key for additional data. |
+| Steam Families | Shared games and member identification | Optional QR-code connection. |
+| Epic Games / GOG Galaxy | Installed game detection | Local store installations. |
+| Local folders | Game discovery, launching, and tracking | Add folders or executables. |
+| RetroAchievements | Retro game history and achievements | Username and Web API key. |
+| SteamGridDB | Alternative cover search | Optional API key. |
+| Discord | Rich Presence | Enable in Settings → Discord. |
+
+Data availability depends on profile permissions, external APIs, and supported file formats.
+
+## Privacy
+
+- The library, sessions, and achievements are stored locally in SQLite.
+- Integration keys are kept in Windows Credential Manager.
+- Sign-in and online profile synchronization are optional and use Supabase when configured.
+- Discord is disabled by default. Enabling it with an Orbit account may make your avatar available through a public URL for Rich Presence.
+- Game identification may send game or folder names to Steam search. Local error logs can include game names and file paths; review them before sharing. Error transmission through a webhook is optional.
 
 ## Development
 
-Orbit uses Tauri 2 and Rust for the desktop application, React and TypeScript for the interface, and SQLite for local storage.
+**Stack:** Tauri 2, Rust, React 19, TypeScript, Vite, SQLite, and optional Supabase.
 
-### Run from source
+### Requirements
 
-Install Node.js 22.12 or later with npm, Rust with the MSVC toolchain, Visual Studio Build Tools with the **Desktop development with C++** workload, and Microsoft Edge WebView2 Runtime.
+- Windows 10 or 11 and Node.js 22.12+ with npm.
+- Rust with the MSVC toolchain and Visual Studio Build Tools / Desktop development with C++.
+- Microsoft Edge WebView2 Runtime.
 
-```powershell
+~~~powershell
 git clone https://github.com/dudumiranda3105/Orbit.git
 cd Orbit
 npm ci
 npm run tauri dev
-```
+~~~
 
 ### Tests and installers
 
 | Task | Command |
 | --- | --- |
 | Run frontend tests | `npm test` |
-| Run Rust backend tests | `cargo test --manifest-path src-tauri/Cargo.toml` |
+| Build the frontend | `npm run build` |
+| Run backend tests | `cargo test --manifest-path src-tauri/Cargo.toml --locked` |
 | Build Windows installers | `npm run tauri build` |
 
-The NSIS (`.exe`) and MSI (`.msi`) installers are written to `src-tauri/target/release/bundle/`.
+Installers are generated under `src-tauri/target/release/bundle/nsis/` and `src-tauri/target/release/bundle/msi/`. The distribution includes the application, not games, ROMs, or personal credentials.
 
 ### Sign-in and online profiles
 
-To enable registration, sign-in, and profile synchronization, copy `.env.example` to `.env.local` and set `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` with your project values. The [Supabase setup guide](docs/supabase.md) covers the migration and email confirmation setup in Portuguese.
+Copy `.env.example` to `.env.local` and set `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` to your project's URL and public key. Follow the [Supabase guide](docs/supabase.md) to apply migrations and configure authentication. Never put `service_role` or secret keys into client-facing `VITE_` variables.
 
 ## Contributing
 
-Open a [GitHub issue](https://github.com/dudumiranda3105/Orbit/issues) to report a problem or suggest an improvement. For bugs, include your Orbit and Windows versions and the steps to reproduce the issue.
+Open a [GitHub issue](https://github.com/dudumiranda3105/Orbit/issues) to report a problem or suggest an improvement. Include your Orbit version, Windows version, and reproduction steps. Remove personal data from screenshots and logs.
 
-Released under the [MIT license](LICENSE).
+Released under the [MIT license](LICENSE). Orbit is an independent project and is not affiliated with the integrated platforms.

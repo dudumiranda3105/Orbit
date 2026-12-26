@@ -1,4 +1,4 @@
-import { GameController, FolderSimple } from "./OrbitActionIcons";
+import { PlanetPlus, GameController, FolderSimple } from "../ui";
 import { siSteam, siEpicgames, siGogdotcom } from "simple-icons";
 import type { SourceKind } from "../lib/api";
 
@@ -9,18 +9,19 @@ export function SourceIcon({
   kind: SourceKind;
   size?: number;
 }) {
-  if (kind === "emu" || kind === "folder" || kind === "manual") {
+  if (kind === "retro" || kind === "emu" || kind === "folder" || kind === "manual") {
     const Icon = {
-      emu: GameController,
+      retro: GameController,
+      emu: FolderSimple,
       folder: FolderSimple,
-      manual: FolderSimple,
+      manual: PlanetPlus,
     }[kind];
     return (
       <Icon
         size={size}
         weight="fill"
         aria-label={
-          kind === "emu" ? "Emulador" : kind === "folder" ? "Pasta" : "Manual"
+          { retro: "Emulador", emu: "Sem loja", folder: "Pasta", manual: "Manual" }[kind]
         }
       />
     );

@@ -1,6 +1,6 @@
 [package]
 name = "orbit"
-version = "0.1.0"
+version = "0.5.0"
 description = "Launcher de jogos e rastreador de conquistas"
 authors = ["iSoft"]
 edition = "2024"
@@ -27,7 +27,7 @@ rusqlite = { version = "0.44.0", features = ["bundled"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
 keyvalues-parser = "0.2.4"
 winreg = "0.56.0"
-windows-sys = { version = "0.61.2", features = ["Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm"] }
+windows-sys = { version = "0.61.2", features = ["Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm", "Win32_Storage_FileSystem"] }
 keyring = "4.2.0"
 rust-ini = "0.21"
 tokio = { version = "1.54.2", features = ["time", "sync", "macros", "rt-multi-thread"] }

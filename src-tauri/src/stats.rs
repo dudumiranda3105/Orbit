@@ -25,10 +25,12 @@ fn level(minutes: i64, unlocks: i64) -> u8 {
         _ => 4,
     }
 }
+/// Mais que um dia inteiro num dia só é o total antigo da Steam, somado na primeira sincronização.
+pub(crate) const MAX_DAY_MINUTES: i64 = 1440;
 fn invalid_date() -> AppError {
     AppError::Parse("Intervalo de datas inválido".into())
 }
-fn day_start(date: NaiveDate) -> AppResult<i64> {
+pub(crate) fn day_start(date: NaiveDate) -> AppResult<i64> {
     // A meia-noite pode não existir na mudança do horário de verão.
     (0..24)
         .find_map(|hour| {
@@ -72,9 +74,10 @@ WHERE t.started_at<?2 AND t.ended_at>?1 AND (s.kind IS NULL OR s.kind!='steam')"
         }
     }
     let mut deltas = conn.prepare(
-        "SELECT day,sum(minutes) FROM steam_deltas d JOIN games g ON g.id=d.game_id WHERE day BETWEEN ? AND ? GROUP BY day",
+        "SELECT day,sum(minutes) FROM (SELECT day,sum(minutes) AS minutes FROM steam_deltas d JOIN games g ON g.id=d.game_id
+WHERE day BETWEEN ?1 AND ?2 GROUP BY day,game_id HAVING sum(minutes)<=?3) GROUP BY day",
     )?;
-    let mut rows = deltas.query(params![from.to_string(), to.to_string()])?;
+    let mut rows = deltas.query(params![from.to_string(), to.to_string(), MAX_DAY_MINUTES])?;
     while let Some(row) = rows.next()? {
         if let Ok(date) = row.get::<_, String>(0)?.parse::<NaiveDate>() {
             if let Some(day) = days.get_mut(&date) {
@@ -186,7 +189,7 @@ pub fn most_played(db: &Db, n: usize) -> AppResult<Vec<(i64, i64)>> {
 }
 pub fn rarest_unlocked(db: &Db, n: usize) -> AppResult<Vec<AchRow>> {
     let mut rows = achievements::recent(db, -1, None)?;
-    rows.retain(|a| a.global_pct.is_some() && a.origin.as_deref() != Some("emu"));
+    rows.retain(|a| a.global_pct.is_some());
     rows.sort_by(|a, b| a.global_pct.unwrap().total_cmp(&b.global_pct.unwrap()));
     rows.truncate(n);
     Ok(rows)
@@ -275,6 +278,22 @@ INSERT INTO achievements(id,game_id,api_name,name) VALUES(1,1,'x','X'),(2,1,'y',
         assert_eq!(year_minutes(&db, 2026).unwrap(), 40);
     }
     #[test]
+    fn delta_longer_than_a_day_is_ignored() {
+        let (db, d, _) = fixture();
+        let next = d.succ_opt().unwrap();
+        for (game, date, minutes) in [(1, d, 1440), (2, d, 1441), (1, next, 1441), (2, next, 30)] {
+            db.conn()
+                .execute(
+                    "INSERT INTO steam_deltas VALUES(?1,?2,?3)",
+                    params![game, date.to_string(), minutes],
+                )
+                .unwrap();
+        }
+        let days = activity(&db, d, next).unwrap();
+        assert_eq!((days[0].minutes, days[1].minutes), (1440, 30));
+        assert_eq!(year_minutes(&db, 2026).unwrap(), 1470);
+    }
+    #[test]
     fn session_across_midnight_splits_minutes() {
         let (db, d, t) = fixture();
         crate::db::sessions::insert(&db, 1, None, t - 600, t + 1200).unwrap();
@@ -313,6 +332,9 @@ UPDATE games SET finished=1 WHERE id=1;",
         assert_eq!(h.complete_count, 1);
         assert_eq!(h.top_source.as_deref(), Some("steam"));
         assert_eq!(h.rarest.unwrap().id, 1);
+        db.conn().execute("UPDATE achievements SET global_pct=2 WHERE id=2", []).unwrap();
+        // conquista de emulador também tem raridade
+        assert_eq!(rarest_unlocked(&db, 1).unwrap()[0].id, 2);
         assert_eq!(
             unlocks_by_origin(&db).unwrap(),
             vec![("emu".into(), 1), ("steam".into(), 1)]

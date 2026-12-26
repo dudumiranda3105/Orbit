@@ -1,0 +1,489 @@
+.ps {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 84px;
+  max-width: 1300px;
+  margin: 26px auto 0;
+  padding: 0 36px 96px;
+}
+.ps-wait {
+  display: grid;
+  justify-items: center;
+  gap: 14px;
+  padding: 64px 36px;
+  color: var(--mute);
+}
+.ps h2 {
+  margin: 0;
+  font: 600 21px/1.2 var(--head);
+  letter-spacing: -0.02em;
+}
+.ps-sub {
+  margin: 8px 0 0;
+  color: var(--mute);
+  font-size: 14.5px;
+}
+.ps :is(button, a, svg):focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 3px;
+}
+.ps-ray {
+  fill: var(--accent-text);
+}
+.ps-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* seu ano */
+.ps-year {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  gap: 56px;
+  align-items: center;
+}
+.ps-ring {
+  position: relative;
+  width: 100%;
+  max-width: 640px;
+  margin: 0 auto;
+  aspect-ratio: 1;
+}
+.ps-ring > svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  border-radius: 50%;
+}
+.ps-hole {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+}
+.ps-base {
+  fill: none;
+  stroke: var(--accent-text);
+  opacity: 0.22;
+}
+.ps-zero {
+  fill: var(--mute);
+  opacity: 0.55;
+}
+.ps-future {
+  fill: var(--mute);
+  opacity: 0.25;
+}
+.ps-today {
+  fill: var(--accent-text);
+  filter: drop-shadow(0 0 6px var(--accent-text));
+}
+/* os outros apagam: com a cor branca, o raio escolhido não se destaca só pela cor */
+.ps-ring svg:has(.hot) .ps-ray {
+  opacity: 0.42;
+}
+.ps-ring svg .hot .ps-ray {
+  fill: var(--ink);
+  opacity: 1;
+}
+/* dia sem atividade não tem raio: o ponto cresce para marcar o lugar */
+.ps-ring svg .hot circle {
+  fill: var(--ink);
+  opacity: 1;
+  r: 2.5px;
+}
+.ps-ring text,
+.ps-hours text {
+  fill: var(--mute);
+  font: 13px var(--body);
+  text-anchor: middle;
+}
+.ps-num {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  margin: 0;
+  transform: translate(-50%, -66%);
+  text-align: center;
+  color: #f4f4f6;
+  pointer-events: none;
+}
+.ps-num b {
+  display: block;
+  font: 700 clamp(26px, 2.9vw, 38px)/1 var(--head);
+  letter-spacing: -0.03em;
+}
+.ps-num span {
+  font-size: 13px;
+  color: #c9c9d0;
+  white-space: nowrap;
+}
+.ps .ps-year-text h2 {
+  font-size: 30px;
+  text-wrap: balance;
+}
+.ps-year-text dl {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 30px 28px;
+  margin: 36px 0 0;
+}
+.ps-year-text dt {
+  color: var(--mute);
+  font-size: 13.5px;
+}
+.ps-year-text dd {
+  margin: 5px 0 0;
+  font: 600 23px/1.2 var(--head);
+  letter-spacing: -0.02em;
+}
+.ps-year-text dd span {
+  display: block;
+  margin-top: 3px;
+  font: 400 13.5px var(--body);
+  letter-spacing: 0;
+  color: var(--mute);
+}
+
+/* mais jogados */
+.ps-sky {
+  position: relative;
+  margin-top: 18px;
+}
+.ps-sky > svg {
+  position: absolute;
+  inset: 0;
+}
+.ps-sky > svg path {
+  fill: none;
+  stroke-width: 1.2;
+  opacity: 0.6;
+}
+.ps-window {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  mask:
+    linear-gradient(#000 70%, #0000),
+    linear-gradient(90deg, #0000, #000 13%, #000 87%, #0000);
+  mask-composite: intersect;
+}
+.ps-ball {
+  position: absolute;
+  border-radius: 50%;
+  overflow: hidden;
+  background: #0b0b0d;
+  box-shadow:
+    0 0 0 2px var(--accent-text),
+    0 -6px 60px color-mix(in srgb, var(--accent-text) 42%, transparent);
+}
+.ps-ball img {
+  position: absolute;
+  top: 0;
+  max-width: none;
+  object-fit: cover;
+  object-position: 50% 26%;
+  opacity: 0;
+}
+.ps-ball img.on {
+  opacity: 1;
+}
+.ps-ball::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: #0007;
+  box-shadow: inset 0 34px 60px -20px color-mix(in srgb, var(--accent-text) 55%, transparent);
+}
+.ps-planet-text {
+  position: absolute;
+  inset-inline: 0;
+  isolation: isolate;
+  text-align: center;
+  color: #f4f4f6;
+  pointer-events: none;
+  text-shadow: 0 2px 18px #000a;
+}
+/* sombra atrás do texto, para a arte clara */
+.ps-planet-text::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  left: 50%;
+  top: -60px;
+  bottom: -60px;
+  width: min(860px, 100%);
+  translate: -50% 0;
+  background: radial-gradient(closest-side, #000a, #0008 55%, #0000);
+}
+.ps-planet-text a {
+  display: inline-block;
+  max-width: min(520px, 70%);
+  font: 600 22px/1.2 var(--head);
+  letter-spacing: -0.02em;
+  color: inherit;
+  pointer-events: auto;
+}
+.ps .ps-planet-text a:focus-visible {
+  outline-color: #f4f4f6;
+}
+.ps-planet-text p {
+  margin: 4px 0 6px;
+  font: 500 20px/1 var(--head);
+}
+.ps-planet-text strong {
+  font: 700 clamp(58px, 7.4vw, 92px)/1 var(--head);
+  letter-spacing: -0.045em;
+}
+.ps-planet-text > span {
+  font-size: 15px;
+  color: #dcdce2;
+}
+.ps-sky button.ps-moon {
+  position: absolute;
+  z-index: 1;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  transform: translate(-50%, -50%);
+}
+.ps-sky button.ps-moon:hover {
+  filter: none;
+  text-decoration: none;
+}
+.ps-moon :is(img, i) {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+  object-position: 50% 28%;
+  box-shadow:
+    0 0 0 3px var(--bg),
+    0 0 0 4px color-mix(in srgb, var(--accent-text) 60%, transparent);
+}
+.ps-moon i {
+  display: grid;
+  place-items: center;
+  background: var(--surface2);
+  font: 600 22px var(--head);
+}
+.ps-moon[aria-pressed="true"] :is(img, i) {
+  box-shadow:
+    0 0 0 3px var(--bg),
+    0 0 0 5.5px var(--accent-text),
+    0 0 34px var(--accent-text);
+}
+.ps-moon span {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 9px);
+  transform: translateX(-50%);
+  font: 600 14px/1 var(--head);
+  color: var(--mute);
+  white-space: nowrap;
+}
+.ps-moon[aria-pressed="true"] span {
+  color: var(--ink);
+}
+
+/* horário e fases */
+.ps-two {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 72px;
+}
+.ps-hours svg {
+  display: block;
+  width: 100%;
+  margin-top: 16px;
+  overflow: visible;
+}
+.ps-hours .ps-ray {
+  opacity: 0.42;
+}
+.ps-hours .on .ps-ray {
+  opacity: 1;
+}
+.ps-hours .on text {
+  fill: var(--ink);
+}
+.ps-hours .on text.ps-value {
+  font: 600 16px var(--head);
+}
+.ps-horizon {
+  fill: none;
+  stroke-width: 2;
+  filter: drop-shadow(0 0 7px var(--accent-text));
+}
+.ps-phases ul {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  margin: 40px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.ps-phases li {
+  text-align: center;
+}
+.ps-phases svg {
+  width: 72px;
+  height: 72px;
+}
+.ps-phases circle {
+  fill: var(--surface2);
+  stroke: color-mix(in srgb, var(--accent-text) 50%, transparent);
+  stroke-width: 1.2;
+}
+.ps-phases path {
+  fill: var(--accent-text);
+}
+.ps-phases li:last-child svg {
+  filter: drop-shadow(0 0 12px color-mix(in srgb, var(--accent-text) 60%, transparent));
+}
+.ps-phases b {
+  display: block;
+  margin-top: 12px;
+  font: 600 26px/1 var(--head);
+  letter-spacing: -0.02em;
+}
+.ps-phases li span {
+  display: block;
+  margin-top: 6px;
+  color: var(--mute);
+  font-size: 13px;
+  line-height: 1.35;
+}
+
+/* mais raras */
+.ps-rare ul {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 24px;
+  margin: 26px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.ps-rare li {
+  min-width: 0;
+}
+.ps-rare a {
+  display: block;
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.ps-rare a > div {
+  width: 92px;
+  height: 92px;
+  border-radius: 20px;
+  overflow: hidden;
+  background: var(--surface2);
+  box-shadow:
+    0 0 0 1.5px var(--accent-text),
+    0 0 34px color-mix(in srgb, var(--accent-text) 30%, transparent);
+}
+.ps-rare a > div > * {
+  display: grid;
+}
+.ps-rare strong {
+  display: block;
+  margin-top: 18px;
+  font: 600 28px/1 var(--head);
+  letter-spacing: -0.02em;
+}
+.ps-rare b {
+  display: block;
+  margin-top: 8px;
+  font: 600 15px/1.3 var(--head);
+}
+.ps-rare a > span {
+  color: var(--mute);
+  font-size: 13.5px;
+}
+
+/* rótulos em unidades do viewBox: crescem para não passar de 12px na tela */
+@media (max-width: 1200px) {
+  .ps-ring text {
+    font-size: 16.5px;
+  }
+  .ps-hours text {
+    font-size: 18px;
+  }
+  .ps-hours .on text.ps-value {
+    font-size: 20px;
+  }
+}
+
+@media (max-width: 1080px) {
+  .ps-year {
+    gap: 32px;
+  }
+  .ps-two {
+    gap: 40px;
+  }
+  .ps-year-text dl {
+    gap: 24px 16px;
+    margin-top: 26px;
+  }
+  .ps-year-text dd {
+    font-size: 19px;
+  }
+  .ps-phases svg {
+    width: 58px;
+    height: 58px;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ps-year .ps-ray {
+    transition:
+      transform 0.8s cubic-bezier(0.16, 1, 0.3, 1) calc(var(--i) * 2.4ms),
+      opacity 0.2s;
+  }
+  .ps-year[data-reveal]:not([data-lit]) .ps-ray,
+  .ps-hours[data-reveal]:not([data-lit]) .ps-ray {
+    transform: scaleY(0);
+  }
+  .ps-hours .ps-ray {
+    transition:
+      transform 0.7s cubic-bezier(0.16, 1, 0.3, 1) calc(var(--i) * 7ms),
+      opacity 0.2s;
+  }
+  .ps-ball {
+    transition: translate 1.1s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .ps-planets[data-reveal]:not([data-lit]) .ps-ball {
+    translate: 0 90px;
+  }
+  .ps-ball img {
+    transition:
+      opacity 0.7s,
+      rotate 1s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .ps-planet-text {
+    animation: ps-rise 0.5s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  @keyframes ps-rise {
+    from {
+      opacity: 0;
+      translate: 0 14px;
+    }
+  }
+  .ps-moon {
+    transition: scale 0.7s cubic-bezier(0.3, 1.3, 0.5, 1) calc(var(--i) * 60ms);
+  }
+  .ps-planets[data-reveal]:not([data-lit]) .ps-moon {
+    scale: 0.1;
+  }
+  .ps-moon :is(img, i) {
+    transition: box-shadow 0.3s;
+  }
+}

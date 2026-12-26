@@ -10,8 +10,9 @@ export function sourceLabel(kind: SourceKind | string): string {
       return "Epic";
     case "gog":
       return "GOG";
-    case "emu":
+    case "retro":
       return "Emulador";
+    case "emu":
     case "folder":
     case "manual":
       return "Sem loja";
@@ -50,9 +51,8 @@ export function rarityLabel(
   pct: number | null,
   origin: AchievementView["origin"],
 ) {
-  if (origin === "emu")
-    return { text: "Emulador, sem estatística global", rare: false };
-  if (pct === null) return { text: "", rare: false };
+  if (pct === null)
+    return { text: origin === "emu" ? "Sem estatística global" : "", rare: false };
   const rare = pct <= 20;
   return {
     text: (rare ? "Rara, " : "") + formatPct(pct) + " dos jogadores",
@@ -63,6 +63,11 @@ export function formatHours(minutes: number) {
   return minutes < 60
     ? minutes + " min"
     : formatCount(Math.floor(minutes / 60)) + " h";
+}
+/** Vazio quando o tempo é desconhecido: o RetroAchievements não diz quanto se jogou. */
+export function playTime(g: { sources: SourceKind[]; minutes: number }) {
+  const unknown = g.minutes === 0 && g.sources.length > 0 && g.sources.every((s) => s === "retro");
+  return unknown ? "" : formatHours(g.minutes);
 }
 export function formatCount(n: number, short = false) {
   return short && n >= 1000
@@ -82,4 +87,39 @@ export function relativeDay(ts: number, now = Date.now() / 1000) {
       month: "long",
     })
     .replace("-feira", "");
+}
+/** "4 de novembro de 2026" */
+export function formatLongDate(ts: number) {
+  return new Date(ts * 1000).toLocaleDateString("pt-BR", {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  });
+}
+
+const PLACES = { steam: "na Steam", gog: "na GOG", emu: "no Orbit", retro: "no RetroAchievements" };
+
+/**
+ * Onde a conquista foi pega; `before` conta da outra origem, quando há duas. Com duas, o texto leva
+ * também a data da origem mostrada, que a coluna de data (a mais antiga) já não diz.
+ */
+export function unlockOrigin(a: Pick<AchievementView, "origin" | "origins">) {
+  if (!a.origin) return { text: "", before: null };
+  const text = "Conquista pega " + PLACES[a.origin];
+  const shownAt = a.origins?.find((o) => o.origin === a.origin)?.unlockedAt;
+  const others = (a.origins ?? []).filter((o) => o.origin !== a.origin);
+  // Com mais de uma outra, fala da mais antiga.
+  const other = others.sort((x, y) => (x.unlockedAt || Infinity) - (y.unlockedAt || Infinity))[0];
+  if (!other) return { text, before: null };
+  const on = (at: number) =>
+    ", em " +
+    new Date(at * 1000).toLocaleDateString("pt-BR", {
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+    });
+  const main = shownAt ? text + on(shownAt) : text;
+  if (!other.unlockedAt) return { text: main, before: "Também " + PLACES[other.origin] };
+  const word = shownAt && other.unlockedAt < shownAt ? "Antes," : "Também";
+  return { text: main, before: `${word} ${PLACES[other.origin]}${on(other.unlockedAt)}` };
 }

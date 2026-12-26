@@ -33,9 +33,7 @@ h3,
 h4,
 .num,
 nav,
-.btn,
-.tab,
-.seg {
+.tab {
   font-family: var(--head), sans-serif;
 }
 

@@ -1,0 +1,30 @@
+.bh {
+  position: absolute;
+  display: block;
+  transform: translate(-50%, -50%);
+  max-width: none;
+}
+.bh canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+}
+
+/* Sem WebGL. */
+.bh.off canvas {
+  display: none;
+}
+.bh.off {
+  border-radius: 50%;
+  background: radial-gradient(circle, #000 49%, var(--accent-hi) 50%, #0000 54%);
+}
+/* Vazado: só o anel, na borda da sombra, para o centro continuar à vista. */
+.bh.off.hollow {
+  background: radial-gradient(
+    circle,
+    #0000 calc(var(--shadow) - 2px),
+    var(--accent-hi) var(--shadow),
+    #0000 calc(var(--shadow) + 8px)
+  );
+}
