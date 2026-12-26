@@ -6,6 +6,7 @@
 <p align="center">Sua biblioteca de jogos, sessões e conquistas em um só lugar.</p>
 <p align="center">
   <a href="https://github.com/dudumiranda3105/Orbit/releases"><img alt="Releases" src="https://img.shields.io/github/v/release/dudumiranda3105/Orbit?label=Downloads&amp;color=6544BB"></a>
+  <a href="https://discord.gg/3BJydgHnq9"><img alt="Discord" src="https://img.shields.io/badge/Discord-Orbit-5865F2?logo=discord&amp;logoColor=white"></a>
   <img alt="Windows" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4">
   <img alt="License MIT" src="https://img.shields.io/badge/license-MIT-green">
 </p>
@@ -90,6 +91,10 @@ Os instaladores são gerados em `src-tauri/target/release/bundle/nsis/` e `src-t
 ### Login e perfil online
 
 Copie `.env.example` para `.env.local` e configure `VITE_SUPABASE_URL` e `VITE_SUPABASE_PUBLISHABLE_KEY` com a URL e a chave pública do seu projeto. Siga o [guia do Supabase](docs/supabase.md) para aplicar as migrações e preparar a autenticação. Nunca use chaves `service_role` ou secret em variáveis `VITE_` destinadas ao consumidor.
+
+## Comunidade
+
+Entre no [servidor oficial do Orbit no Discord](https://discord.gg/3BJydgHnq9) para acompanhar novidades, tirar dúvidas, enviar sugestões e compartilhar feedback.
 
 ## Contribuir
 
