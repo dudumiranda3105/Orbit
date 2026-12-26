@@ -16,7 +16,7 @@ import { listen } from "@tauri-apps/api/event";
 import { isTauri, invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import * as api from "./lib/api";
-import { applyAccentVars, DEFAULT_ACCENT } from "./lib/accent";
+import { applyAccentVars, DEFAULT_ACCENT } from "./ui";
 import {
   ensureFreshSession,
   refreshBackoffSeconds,
@@ -40,6 +40,7 @@ const SYNC_TEXT: Record<api.SyncProgress["phase"], string> = {
   stores: "Procurando jogos instalados…",
   folders: "Verificando pastas de jogos…",
   steam: "Sincronizando Steam…",
+  retro: "Buscando no RetroAchievements…",
   idle: "",
 };
 
@@ -48,6 +49,8 @@ const client = new QueryClient({
     queries: { retry: false, staleTime: 30000, refetchOnWindowFocus: false },
   },
 });
+// Sem ninguém lendo, o padrão apagaria o andamento no meio de uma sincronização longa.
+client.setQueryDefaults(["sync-progress"], { gcTime: Infinity });
 function ThemeProvider({ children }: { children: ReactNode }) {
   const { data, isPending, refetch } = useQuery({
     queryKey: ["settings"],
@@ -61,28 +64,10 @@ function ThemeProvider({ children }: { children: ReactNode }) {
         window.location.replace("#/biblioteca");
       start(true);
     }
-    const root = document.documentElement;
-    const system = matchMedia("(prefers-color-scheme: light)");
-    function apply() {
-      const resolvedTheme: "light" | "dark" =
-        data?.theme === "system"
-          ? system.matches
-            ? "light"
-            : "dark"
-          : data?.theme === "light"
-            ? "light"
-            : "dark";
-      root.dataset.theme = resolvedTheme;
-      applyAccentVars(root, data?.accent || DEFAULT_ACCENT, resolvedTheme);
-    }
-    apply();
-    system.addEventListener("change", apply);
+    applyAccentVars(document.documentElement, data?.accent || DEFAULT_ACCENT);
     const refresh = () => void refetch();
     window.addEventListener("orbit-settings", refresh);
-    return () => {
-      system.removeEventListener("change", apply);
-      window.removeEventListener("orbit-settings", refresh);
-    };
+    return () => window.removeEventListener("orbit-settings", refresh);
   }, [data, isPending, ready, refetch]);
   return ready ? children : null;
 }
@@ -251,7 +236,10 @@ function Shell() {
       }),
     );
     const syncListener = listen<api.SyncProgress>("sync-progress", (e) => {
-      setSyncBar(e.payload.phase === "idle" ? null : e.payload);
+      const running = e.payload.phase === "idle" ? null : e.payload;
+      setSyncBar(running);
+      // Configurações começa daqui quando abre no meio de uma sincronização.
+      client.setQueryData(["sync-progress"], running);
       if (e.payload.phase === "idle") {
         void client.invalidateQueries();
       }
@@ -295,7 +283,8 @@ function Shell() {
       <div className={winClass}>
         <TopBar />
         {cloudBanner}
-        {syncBar && syncBar.phase !== "idle" && (
+        {/* Configurações mostra o próprio andamento, com detalhes. */}
+        {syncBar && syncBar.phase !== "idle" && pathname !== "/configuracoes" && (
           <div className="global-sync" role="status">
             <span>{SYNC_TEXT[syncBar.phase]}</span>
             <div className="sync-track">

@@ -14,9 +14,7 @@
   --accent-text: #ab96f2;
   --accent-hi: #e6dcff;
   --on-accent: #fff;
-}
-
-[data-theme=dark] {
+  color-scheme: dark;
   --bg: #000;
   --ink: #f2f2f2;
   --mute: #8d8d93;
@@ -24,16 +22,6 @@
   --surface: #121214;
   --surface2: #1b1b1e;
   --line: #232326;
-  --logo: none;
-}
-
-[data-theme=light] {
-  --bg: #e8e8eb;
-  --ink: #141418;
-  --mute: #686872;
-  --dim: #9c9ca6;
-  --surface: #f6f6f8;
-  --surface2: #ececef;
-  --line: #d6d6db;
-  --logo: invert(1);
+  --danger: #ff6b6b;
+  --danger-solid: #d63c3c;
 }

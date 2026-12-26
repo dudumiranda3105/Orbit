@@ -1,0 +1,35 @@
+/* sem caixa: só o texto e a linha de luz (GlideMarker) */
+.orbit-seg {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  gap: 2px;
+}
+.orbit-seg button {
+  position: relative;
+  z-index: 1;
+  padding: 9px 14px;
+  border-radius: 99px;
+  color: var(--mute);
+  font-family: var(--head), sans-serif;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.orbit-seg button:not(:disabled):hover {
+  color: var(--ink);
+  filter: none;
+  text-decoration: none;
+}
+.orbit-seg button[aria-checked="true"] {
+  color: var(--ink);
+}
+.orbit-seg button:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: -2px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .orbit-seg button {
+    transition: color 0.25s;
+  }
+}

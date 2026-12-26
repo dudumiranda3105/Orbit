@@ -1,0 +1,252 @@
+.cr-sec {
+  position: relative;
+  overflow-x: clip;
+  padding: 26px 0 96px;
+}
+.cr-hz {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 150px;
+  pointer-events: none;
+}
+.cr-limb {
+  fill: none;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+  filter: drop-shadow(0 0 6px var(--accent-text));
+}
+.cr-stage {
+  height: 620px;
+  perspective: 1500px;
+  display: grid;
+  place-items: center;
+  cursor: grab;
+  touch-action: pan-y;
+  user-select: none;
+  mask: linear-gradient(90deg, #0000, #000 7% 93%, #0000);
+}
+.cr-stage:active {
+  cursor: grabbing;
+}
+.cr-tilt {
+  position: relative;
+  top: -28px;
+  width: 0;
+  height: 0;
+  transform-style: preserve-3d;
+  transform: rotateZ(-7deg) rotateX(-13deg);
+}
+.cr-ring {
+  position: absolute;
+  transform-style: preserve-3d;
+}
+.cr-ring button {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: var(--cw);
+  aspect-ratio: 2 / 3;
+  padding: 0;
+  border: 0;
+  border-radius: 11px;
+  background: #000;
+  overflow: hidden;
+}
+.cr-sec .cr-ring button,
+.cr-sec button.cr-core,
+.cr-sec .cr-dots button {
+  text-decoration: none;
+}
+.cr-ring img,
+.cr-initial {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  pointer-events: none;
+  opacity: var(--l);
+}
+.cr-initial {
+  display: grid;
+  place-items: center;
+  background: var(--surface2);
+  color: var(--mute);
+  font: 700 24px var(--head);
+}
+.cr-ring .on {
+  box-shadow:
+    0 0 0 2px var(--accent-text),
+    0 0 34px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+/* O buraco negro e o total: preto e texto claro fixos. */
+.cr-hole {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  color: #f2f2f2;
+  text-align: center;
+  transform: rotateX(13deg) rotateZ(7deg);
+  pointer-events: none;
+}
+.cr-hole p {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 260px;
+  margin: 0;
+  transform: translate(-50%, -104%);
+}
+.cr-hole b {
+  display: block;
+  font: 600 clamp(58px, 6vw, 78px) / 0.9 var(--head);
+  letter-spacing: -0.06em;
+}
+/* Só os textos: o buraco negro também é um `span` aqui dentro. */
+.cr-hole p > span,
+.cr-num > span {
+  display: block;
+  font-size: 14.5px;
+  color: #b6b6bd;
+  margin-top: 5px;
+}
+.cr-core {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform: translate(-50%, -50%);
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: #f2f2f2;
+  font: inherit;
+  pointer-events: auto;
+  cursor: pointer;
+}
+.cr-hole .cr-num {
+  position: absolute;
+  left: 50%;
+  bottom: 51%;
+  width: 260px;
+  transform: translateX(-50%);
+  text-align: center;
+}
+.cr-hole .cr-num b {
+  font-size: clamp(50px, 5.2vw, 68px);
+}
+.cr-hole .cr-num > span {
+  margin-top: 3px;
+  font-size: 14px;
+}
+.cr-num em {
+  display: inline-block;
+  margin-top: 7px;
+  font: 600 14px var(--body);
+  color: #f2f2f2;
+  border-bottom: 1px solid #f2f2f266;
+  padding-bottom: 1px;
+}
+.cr-core:hover .cr-num {
+  transform: translateX(-50%) scale(1.05);
+}
+.cr-core:hover em {
+  border-bottom-color: #f2f2f2;
+}
+.cr-core:active .cr-num {
+  transform: translateX(-50%) scale(0.96);
+}
+
+.cr-cap {
+  text-align: center;
+  margin: 6px 0 0;
+}
+.cr-cap.off {
+  opacity: 0;
+}
+.cr-cap a {
+  display: table;
+  margin: 0 auto;
+  font: 600 20px var(--head);
+}
+.cr-cap a:hover {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.cr-cap span {
+  color: var(--mute);
+  font-size: 14px;
+}
+.cr-nav {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 16px;
+  color: var(--mute);
+  font-size: 14px;
+}
+.cr-dots {
+  display: flex;
+}
+.cr-dots button {
+  position: relative;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  cursor: pointer;
+}
+.cr-dots button::before {
+  content: "";
+  position: absolute;
+  inset: 8px;
+  border-radius: 50%;
+  background: var(--mute);
+  opacity: 0.5;
+}
+.cr-dots button:hover::before {
+  opacity: 1;
+}
+.cr-dots [aria-current]::before {
+  background: var(--accent-text);
+  opacity: 1;
+  transform: scale(1.2);
+  box-shadow: 0 0 12px var(--accent);
+}
+.cr-sec :is(button, a):focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .cr-num {
+    transition: transform 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .cr-cap {
+    transition: opacity 0.2s;
+  }
+  .cr-dots button::before {
+    transition:
+      transform 0.35s cubic-bezier(0.16, 1, 0.3, 1),
+      opacity 0.2s;
+  }
+  .cr-cap a,
+  .cr-cap span {
+    animation: cr-rise 0.4s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  .cr-cap span {
+    animation-delay: 0.05s;
+  }
+  @keyframes cr-rise {
+    from {
+      opacity: 0;
+      transform: translateY(9px);
+    }
+  }
+}

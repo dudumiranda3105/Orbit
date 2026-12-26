@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getLogWebhookStatus, setLogWebhook } from "../lib/api";
+import { Meteor, Button } from "../ui";
+import { Ok, Row } from "./settings/parts";
 
 export function LogWebhook() {
   const client = useQueryClient();
@@ -19,49 +21,52 @@ export function LogWebhook() {
   const problem = save.error ? String(save.error) : data?.error;
 
   return (
-    <div className="opt">
-      <div className="tx">
-        <b>Enviar erros para o Discord</b>
-        <span>
-          Manda os erros novos para um canal seu, com o nome do seu perfil e a
-          versão do Orbit. Eles podem citar nomes de jogos e pastas.
-        </span>
-        {!data?.connected && (
-          <div className="field" style={{ marginTop: 14 }}>
-            <label htmlFor="log-webhook">Webhook do Discord</label>
-            <div className="opt-actions">
-              <input
-                id="log-webhook"
-                type="password"
-                autoComplete="off"
-                placeholder="https://discord.com/api/webhooks/..."
-                value={url}
-                onChange={(e) => setUrl(e.target.value)}
-                style={{ width: 360, maxWidth: "100%" }}
-              />
-              <button
-                type="button"
-                className="btn soft sm"
-                disabled={!url.trim() || save.isPending}
-                onClick={() => save.mutate(url.trim())}
+    <Row
+      icon={<Meteor size={24} />}
+      title="Enviar erros para o Discord"
+      desc="Manda os erros novos para um canal seu, com o nome do seu perfil e a versão do Orbit. Eles podem citar nomes de jogos e pastas."
+      below={
+        (!data?.connected || problem) && (
+          <>
+            {!data?.connected && (
+              <form
+                className="so-form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (url.trim() && !save.isPending) save.mutate(url.trim());
+                }}
               >
-                {save.isPending ? "Conectando" : "Conectar"}
-              </button>
-            </div>
-          </div>
-        )}
-        {problem && <span role="alert">{problem}</span>}
-      </div>
+                <input
+                  className="so-input"
+                  type="password"
+                  autoComplete="off"
+                  aria-label="Webhook do Discord"
+                  placeholder="https://discord.com/api/webhooks/..."
+                  value={url}
+                  onChange={(e) => setUrl(e.target.value)}
+                />
+                <Button type="submit" size="sm" disabled={!url.trim() || save.isPending}>
+                  {save.isPending ? "Conectando" : "Conectar"}
+                </Button>
+              </form>
+            )}
+            {problem && (
+              <p className="so-err" role="alert">
+                {problem}
+              </p>
+            )}
+          </>
+        )
+      }
+    >
       {data?.connected && (
-        <button
-          type="button"
-          className="btn soft sm"
-          disabled={save.isPending}
-          onClick={() => save.mutate("")}
-        >
-          Desconectar
-        </button>
+        <>
+          <Ok>Conectado</Ok>
+          <Button size="sm" disabled={save.isPending} onClick={() => save.mutate("")}>
+            Desconectar
+          </Button>
+        </>
       )}
-    </div>
+    </Row>
   );
 }

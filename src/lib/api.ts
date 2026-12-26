@@ -6,7 +6,8 @@ export type SourceKind =
   | "gog"
   | "emu"
   | "folder"
-  | "manual";
+  | "manual"
+  | "retro";
 export interface FamilyOwner {
   steamId: string;
   name: string;
@@ -28,6 +29,10 @@ export interface GameCard {
   folder?: string | null;
   lastPlayed: number | null;
   sharedBy?: FamilyOwner[];
+  /** Ícone do jogo (caminho local ou endereço). */
+  icon?: string | null;
+  /** Sem número da Steam e só com origens de fora das lojas: perguntar qual é o jogo. */
+  needsIdentify?: boolean;
 }
 export interface LocalSteamUser {
   steamId: string;
@@ -55,9 +60,13 @@ export interface AchievementView {
   iconGray: string | null;
   globalPct: number | null;
   unlockedAt: number | null;
-  origin: "steam" | "gog" | "emu" | null;
+  origin: "steam" | "gog" | "emu" | "retro" | null;
+  /** Onde foi ganha, com a origem mostrada primeiro. Data 0 é desconhecida. */
+  origins?: { origin: "steam" | "gog" | "emu" | "retro"; unlockedAt: number | null }[];
   gameUnlocked?: number | null;
   gameTotal?: number | null;
+  /** Secreta na Steam: a descrição fica escondida até ser ganha. */
+  hidden?: boolean;
 }
 export interface SourceView {
   id: number;
@@ -85,6 +94,8 @@ export interface GameDetail extends GameCard {
   achievements: AchievementView[];
   sourceList: SourceView[];
   epicNotice: boolean;
+  /** Console do jogo retrô, ex.: "Mega Drive / Genesis". */
+  platform: string | null;
 }
 export interface ActivityDay {
   date: string;
@@ -92,19 +103,52 @@ export interface ActivityDay {
   unlocks: number;
   level: 0 | 1 | 2 | 3 | 4;
 }
+/** Jogo com 100%: `closedAt` é a data da última conquista (segundos), se houver. */
+export type ClosedGame = GameCard & { closedAt: number | null };
 export interface HomeView {
   hero: GameDetail | null;
   continueList: GameCard[];
-  completed?: GameCard[];
+  completed?: ClosedGame[];
   card: {
     name: string;
     avatar: string | null;
+    avatarShape?: AvatarShape;
     yearMinutes: number;
     achievements: number;
     complete: number;
     activity: ActivityDay[];
   };
   recent: AchievementView[];
+}
+export interface OverviewGame {
+  id: number;
+  name: string;
+  steamAppid: number | null;
+  cover: string | null;
+  hero: string | null;
+  total: number;
+  unlocked: number;
+  /** Data (segundos) da última conquista, só em jogo com 100%. */
+  closedAt: number | null;
+}
+export interface AchievementsOverview {
+  games: OverviewGame[];
+  near: NearGame[];
+  /** Tempo jogado por dia local ("AAAA-MM-DD") e jogo. */
+  play: PlayDay[];
+}
+/** Jogo quase fechado, com as conquistas mais comuns que faltam. */
+export interface NearGame {
+  gameId: number;
+  installed: boolean;
+  /** Tem origem Steam da própria conta, então dá para instalar. */
+  steam: boolean;
+  next: Pick<AchievementView, "id" | "name" | "description" | "icon" | "globalPct" | "hidden">[];
+}
+export interface PlayDay {
+  day: string;
+  gameId: number;
+  minutes: number;
 }
 export interface SessionView {
   id: number;
@@ -119,9 +163,12 @@ export interface SetupItem {
   name: string;
   kind: string;
 }
+/** Formato da foto da pessoa: redonda ou quadrada de cantos arredondados. */
+export type AvatarShape = "round" | "square";
 export interface ProfileView {
   name: string;
   avatar: string | null;
+  avatarShape?: AvatarShape;
   banner: string | null;
   bio: string;
   accounts: SourceKind[];
@@ -155,12 +202,11 @@ export interface StatsView {
   complete: number;
   avgCompletion: number;
   activityYear: ActivityDay[];
-  mostPlayed: { game: GameCard; minutes: number }[];
+  mostPlayed: { game: GameCard; minutes: number; hero: string | null }[];
   rarest: AchievementView[];
   bySource: { origin: string; count: number }[];
 }
 export interface Settings {
-  theme: "dark" | "light" | "system";
   accent: string;
   startScreen: "home" | "library";
   notifyCard: boolean;
@@ -175,12 +221,14 @@ export interface Settings {
   discordAppId?: string | null;
 }
 export interface AccountStatus {
-  kind: "steam" | "epic" | "gog" | "steamgriddb";
+  kind: "steam" | "epic" | "gog" | "steamgriddb" | "retro";
   state: "connected" | "found" | "not_found" | "missing_key" | "error";
   detail: string;
   count: number | null;
   hasKey?: boolean;
   hasFamilyToken?: boolean;
+  /** Só no RetroAchievements: a conta ligada. */
+  user?: string | null;
 }
 export interface Folder {
   id: number;
@@ -188,14 +236,38 @@ export interface Folder {
   path: string;
   enabled: boolean;
   summary: string;
+  /** Lugar comum de emulador que o Orbit cadastrou sozinho. */
+  auto?: boolean;
+}
+export interface OrbitGamesSuggestion {
+  /** Onde a pasta seria criada. */
+  path: string;
+  exists: boolean;
+  oneDrive: boolean;
+  /** Pasta OrbitGames já cadastrada. */
+  current: string | null;
 }
 export interface ExeInspection {
   suggestedName: string;
   covers: string[];
   emu: { emulator: string; count: number; appid: number } | null;
 }
+export interface SteamMatch {
+  appid: number;
+  name: string;
+  /** Capa em pé; quando o jogo não tem, a imagem deitada da loja. Pode vir "" (sem imagem). */
+  cover: string;
+  wide: string | null;
+}
+export interface IdentifyResult {
+  /** "certain" dispensa perguntar; "suggestion" tem de perguntar. */
+  status: "certain" | "suggestion" | "none" | "offline";
+  /** O melhor primeiro, no máximo 6. */
+  matches: SteamMatch[];
+  names: string[];
+}
 export interface SyncProgress {
-  phase: "steam" | "stores" | "folders" | "idle";
+  phase: "steam" | "stores" | "folders" | "retro" | "idle";
   done: number;
   total: number;
   error: string | null;
@@ -222,7 +294,7 @@ export type GamePatch = Partial<
   > & { steamAppid: number | null; exePath: string; sourceId: number }
 >;
 export type ProfilePatch = Partial<
-  Pick<ProfileView, "name" | "avatar" | "banner" | "bio">
+  Pick<ProfileView, "name" | "avatar" | "avatarShape" | "banner" | "bio">
 >;
 export interface ManualGame {
   exePath: string;
@@ -230,6 +302,8 @@ export interface ManualGame {
   cover: string | null;
   appid?: number;
   achievementsDir?: string;
+  /** A pessoa escolheu este jogo na tela: se o `.exe` já existia com outro número, vale este. */
+  confirmed?: boolean;
 }
 export interface Events {
   "sync-progress": SyncProgress;
@@ -271,6 +345,8 @@ export const recentUnlocks = (limit: number, origin?: Origin) =>
   invoke<AchievementView[]>("recent_unlocks", { limit, origin });
 export const unlockTimeline = (origin?: Origin) =>
   invoke<AchievementView[]>("unlock_timeline", { origin });
+export const achievementsOverview = () =>
+  invoke<AchievementsOverview>("achievements_overview");
 export const recentSessions = (limit = 100) =>
   invoke<SessionView[]>("recent_sessions", { limit });
 export const getProfile = () => invoke<ProfileView>("get_profile");
@@ -308,6 +384,14 @@ export const steamFamilyQrPoll = (clientId: string, requestId: string) =>
 export const steamFamilyDisconnect = () =>
   invoke<void>("steam_family_disconnect");
 export const accountStatus = () => invoke<AccountStatus[]>("account_status");
+export const retroConnect = (user: string, key: string) =>
+  invoke<{ user: string }>("retro_connect", { user, key });
+/** Apaga a chave e a conta; os jogos e conquistas ficam. */
+export const retroDisconnect = () => invoke<void>("retro_disconnect");
+export const retroSync = () => invoke<void>("retro_sync");
+/** Sem `id`, a página de onde se copia a chave. */
+export const openRetroPage = (id: number | null) =>
+  invoke<void>("open_retro_page", { id });
 export const listFolders = () => invoke<Folder[]>("list_folders");
 export const addFolder = (kind: Folder["kind"], path: string) =>
   invoke<number>("add_folder", { kind, path });
@@ -315,10 +399,27 @@ export const setFolderEnabled = (id: number, enabled: boolean) =>
   invoke<void>("set_folder_enabled", { id, enabled });
 export const removeFolder = (id: number) =>
   invoke<void>("remove_folder", { id });
+/** Sem `parent`, o lugar em Documentos. Não cria nada. */
+export const orbitGamesSuggestion = (parent?: string) =>
+  invoke<OrbitGamesSuggestion>("orbit_games_suggestion", { parent: parent ?? null });
+/** Sem `parent`, cria em Documentos. */
+export const createOrbitGames = (parent?: string) =>
+  invoke<Folder>("create_orbit_games", { parent: parent ?? null });
 export const inspectExe = (path: string) =>
   invoke<ExeInspection>("inspect_exe", { path });
 export const addManualGame = (game: ManualGame) =>
   invoke<number>("add_manual_game", { game });
+/** `query` é o texto digitado, um link da loja ou o número. Não grava nada. */
+export const identifyGame = (args: {
+  exePath?: string;
+  gameId?: number;
+  query?: string;
+}) => invoke<IdentifyResult>("identify_game", args);
+/** Devolve o id do jogo que ficou: pode ser outro, se os dois foram juntados. */
+export const setGameAppid = (gameId: number, appid: number, name?: string) =>
+  invoke<{ gameId: number }>("set_game_appid", { gameId, appid, name });
+export const dismissIdentify = (gameId: number) =>
+  invoke<void>("dismiss_identify", { gameId });
 export const searchCovers = (name: string) =>
   invoke<string[]>("search_covers", { name });
 export const pickImage = (
@@ -332,4 +433,6 @@ export type SteamSyncResult =
 
 export const syncNow = () => invoke<SteamSyncResult>("sync_now");
 export const unlinkSteamAccount = () => invoke<void>("unlink_steam_account");
+/** "Agora não" na Steam: o Orbit deixa de vincular sozinho a única conta deste PC. */
+export const skipLocalSteam = () => invoke<void>("skip_local_steam");
 export const detectSteam = () => invoke<SteamDetection>("detect_steam");

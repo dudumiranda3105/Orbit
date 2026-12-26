@@ -1,0 +1,32 @@
+.glide {
+  position: absolute;
+  border-radius: 99px;
+  pointer-events: none;
+}
+.glide--soft {
+  background: color-mix(in srgb, var(--accent) 26%, transparent);
+}
+.glide--solid {
+  background: var(--accent);
+}
+/* linha de luz com brilho em cima */
+.glide--line {
+  bottom: -3px;
+  height: 2px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, transparent, var(--accent) 22%, #fff 50%, var(--accent) 78%, transparent);
+}
+.glide--line::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 1px;
+  height: 32px;
+  background: radial-gradient(
+    50% 100% at 50% 100%,
+    color-mix(in srgb, var(--accent) 58%, transparent),
+    color-mix(in srgb, var(--accent) 16%, transparent) 55%,
+    transparent
+  );
+}

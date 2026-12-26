@@ -1,0 +1,469 @@
+/* Este arquivo entra antes de orbit.css: os seletores começam em `.top` para vencer os globais. */
+.top {
+  position: sticky;
+  top: 0;
+  z-index: 25;
+  flex: none;
+  display: flex;
+  align-items: center;
+  height: var(--orbit-header-height);
+  padding: 0 26px 0 36px;
+  color: var(--ink);
+  user-select: none;
+}
+.top::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  opacity: 0;
+  background: color-mix(in srgb, var(--bg) 84%, transparent);
+  backdrop-filter: blur(18px);
+}
+body.scrolled .top::before {
+  opacity: 1;
+}
+.top::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 -30px;
+  z-index: -2;
+  pointer-events: none;
+  opacity: 0;
+  background: linear-gradient(#000b, #0006 56%, #0000);
+}
+body.over:not(.scrolled) .top::after {
+  opacity: 1;
+}
+body.over:not(.scrolled) .top {
+  color: #fff;
+  --ink: #fff;
+  --mute: #ffffffc7;
+  --accent-text: #fff;
+}
+
+.top a,
+.top button:not(:disabled):hover,
+.top a:hover {
+  filter: none;
+  text-decoration: none;
+}
+.top :focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 3px;
+}
+header.top .orbit-icon {
+  --orbit-icon-accent: var(--accent-text);
+}
+
+.top-brand {
+  display: flex;
+  border-radius: 8px;
+}
+.top-brand img {
+  display: block;
+  width: 62px;
+  height: 46px;
+  object-fit: contain;
+}
+
+/* ---------- planetas na órbita ---------- */
+.top-sys {
+  position: absolute;
+  left: 50%;
+  top: 6px;
+  display: block;
+  height: 72px;
+  transform: translateX(-50%);
+}
+.top-line {
+  position: absolute;
+  left: 0;
+  top: 0;
+  overflow: visible;
+  pointer-events: none;
+  mask: linear-gradient(90deg, #0000, #000 26% 74%, #0000);
+}
+.top-line path {
+  fill: none;
+  stroke: color-mix(in srgb, var(--ink) 36%, transparent);
+  stroke-width: 1.3;
+}
+.top-comet {
+  pointer-events: none;
+}
+.top-comet :is(.top-cm, em) {
+  position: absolute;
+  left: 0;
+  top: 0;
+  opacity: 0;
+  will-change: transform;
+}
+.top-cm svg {
+  position: absolute;
+  right: 0;
+  top: -30px;
+  overflow: visible;
+  transform-origin: 100% 50%;
+}
+.top-cm .halo {
+  opacity: 0.22;
+  filter: blur(2.5px);
+}
+.top-cm .mid {
+  opacity: 0.34;
+  filter: blur(1px);
+}
+.top-cm b {
+  position: absolute;
+  width: 26px;
+  height: 26px;
+  margin: -13px 0 0 -15px;
+  border-radius: 50%;
+  background: radial-gradient(
+    closest-side,
+    var(--accent-text) 24%,
+    color-mix(in srgb, var(--accent-text) 50%, transparent) 36%,
+    color-mix(in srgb, var(--accent-text) 14%, transparent) 62%,
+    transparent
+  );
+}
+.top-comet em {
+  width: 3px;
+  height: 3px;
+  margin: -1.5px;
+  border-radius: 50%;
+  background: var(--accent-text);
+}
+.top .top-pl {
+  position: absolute;
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  width: 98px;
+  height: 68px;
+  margin: -23px 0 0 -49px;
+  border-radius: 14px;
+  color: var(--mute);
+}
+.top .top-pl:is(:hover, .on) {
+  color: var(--ink);
+}
+.top .top-pl:focus-visible {
+  outline-offset: -2px;
+}
+.top-pl > b {
+  position: absolute;
+  top: 45px;
+  font: 500 13px/1.25 var(--body);
+  white-space: nowrap;
+}
+.top-pl.on > b {
+  font-weight: 600;
+}
+.top-ball {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  margin-top: 4px;
+  border-radius: 50%;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 20%, transparent);
+}
+body.over:not(.scrolled) .top-ball {
+  background: #141417;
+}
+.top-ball .orbit-icon {
+  width: 22px;
+  height: 22px;
+}
+.top-ring {
+  position: absolute;
+  inset: -3px;
+  width: 44px;
+  height: 44px;
+  overflow: visible;
+  pointer-events: none;
+  transform: rotate(-90deg);
+}
+.top-ring circle {
+  fill: none;
+  stroke: var(--accent-text);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-dasharray: 100 100;
+  stroke-dashoffset: 100;
+  opacity: 0;
+}
+.top-pl.lit .top-ring circle {
+  stroke-dashoffset: 0;
+  opacity: 1;
+}
+
+/* ---------- lado direito ---------- */
+.top-right {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+.top .top-ib {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  padding: 0;
+  border-radius: 50%;
+  color: var(--mute);
+}
+.top .top-ib:is(:hover, .on) {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--ink) 9%, transparent);
+}
+.top-ib .orbit-icon {
+  width: 27px;
+  height: 27px;
+}
+.top-tip {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font: 600 13px var(--body);
+  white-space: nowrap;
+  visibility: hidden;
+  pointer-events: none;
+}
+.top-gear:is(:hover, :focus-visible) .top-tip {
+  visibility: visible;
+}
+.top .top-me {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  margin-left: 4px;
+  border-radius: 99px;
+  color: var(--ink);
+}
+.top-av {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  background: var(--surface) center / cover;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ink) 18%, transparent);
+}
+.top-av.square {
+  border-radius: 26%;
+}
+body.over:not(.scrolled) .top-av {
+  background-color: #141417;
+}
+.top-me:is(:hover, .on) .top-av {
+  box-shadow: 0 0 0 2px var(--accent-text);
+}
+.top-who b {
+  display: block;
+  max-width: 130px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 600 14px/1.25 var(--head);
+}
+.top-who small {
+  display: block;
+  color: var(--mute);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.top .win-ctl {
+  margin-left: 2px;
+}
+.top .win-btn {
+  color: var(--mute);
+}
+.top .win-btn:not(.close):hover {
+  background: color-mix(in srgb, var(--ink) 12%, transparent);
+  color: var(--ink);
+}
+.top .win-btn.close:hover {
+  background: #e11d48;
+  color: #fff;
+}
+
+/* ---------- busca ---------- */
+.top-search {
+  position: relative;
+}
+.top-field {
+  position: absolute;
+  right: -4px;
+  top: -3px;
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 292px;
+  height: 48px;
+  padding: 0 18px;
+  border: 1px solid var(--line);
+  border-radius: 99px;
+  background: var(--surface);
+  color: var(--mute);
+  clip-path: inset(0 0 0 100% round 99px);
+  visibility: hidden;
+}
+.top-search.open .top-field {
+  clip-path: inset(0 0 0 0 round 99px);
+  visibility: visible;
+}
+.top-field:focus-within {
+  border-color: var(--accent-text);
+}
+.top-field input {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: 400 14.5px var(--body);
+}
+/* o foco do campo aparece na borda da cápsula */
+.top .top-field input:focus-visible {
+  outline: none;
+}
+.top-field input::placeholder {
+  color: var(--mute);
+}
+.top-field kbd {
+  font: 500 11.5px var(--body);
+  white-space: nowrap;
+}
+.top-res {
+  position: absolute;
+  top: calc(100% + 12px);
+  right: -4px;
+  z-index: 9;
+  width: 292px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 18px 50px #0007;
+}
+body.over:not(.scrolled) :is(.top-field, .top-res, .top-tip) {
+  --ink: #f2f2f2;
+  --mute: #a5a5ad;
+  color: var(--mute);
+  background: #141417;
+  border-color: #ffffff1f;
+}
+body.over:not(.scrolled) :is(.top-res, .top-tip) {
+  color: var(--ink);
+}
+/* a regra acima vence o `:focus-within`: o foco precisa voltar a aparecer */
+body.over:not(.scrolled) .top-field:focus-within {
+  border-color: var(--accent-text);
+}
+.top-res button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 7px;
+  border-radius: 10px;
+  color: var(--ink);
+  font-size: 14px;
+  text-align: left;
+}
+.top-res button:is(:hover, .selected) {
+  background: color-mix(in srgb, var(--ink) 11%, transparent);
+}
+.top .top-res button:focus-visible {
+  outline-offset: -2px;
+}
+.top-res :is(img, .top-nocover) {
+  flex: none;
+  width: 30px;
+  height: 42px;
+  border-radius: 5px;
+  object-fit: cover;
+}
+.top-nocover {
+  background: color-mix(in srgb, var(--ink) 10%, transparent);
+}
+.top-res p {
+  margin: 8px;
+  color: var(--mute);
+  font-size: 14px;
+}
+
+@media (max-width: 1240px) {
+  .top-who {
+    display: none;
+  }
+}
+/* A nav termina em metade + 197px; o campo começa em até largura - 675px (nome no máximo). */
+@media (max-width: 1750px) {
+  .top:has(.top-search.open) .top-sys {
+    opacity: 0;
+    visibility: hidden;
+  }
+}
+@media (max-width: 1080px) {
+  .top-sys {
+    left: calc(50% - 58px);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .top::before,
+  .top::after {
+    transition: opacity 0.28s;
+  }
+  .top-sys {
+    transition:
+      opacity 0.2s,
+      visibility 0.2s;
+  }
+  .top-field {
+    transition:
+      clip-path 0.38s cubic-bezier(0.22, 1, 0.36, 1),
+      visibility 0s 0.38s;
+  }
+  .top-search.open .top-field {
+    transition: clip-path 0.38s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .top-res {
+    animation: top-drop 0.22s both;
+  }
+  .top-ball {
+    transition: transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+  .top-pl:hover .top-ball {
+    transform: translateY(-2px) scale(1.07);
+  }
+  /* o anel se desenha pelo traço, como na referência aprovada */
+  .top-pl.lit .top-ring circle {
+    transition: stroke-dashoffset 0.75s cubic-bezier(0.33, 1, 0.5, 1);
+  }
+}
+@keyframes top-drop {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}

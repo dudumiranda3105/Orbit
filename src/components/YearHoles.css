@@ -1,0 +1,116 @@
+.yh {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  margin: -44px auto 0;
+  overflow-x: clip;
+}
+.yh-track {
+  position: relative;
+  cursor: grab;
+  touch-action: pan-y;
+  user-select: none;
+}
+.yh-track.drag,
+.yh-track.drag button {
+  cursor: grabbing;
+}
+.yh-orbit {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke-width: 1.4;
+  pointer-events: none;
+}
+.yh-cv {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+/* A posição, o topo e o recuo vêm do código, quadro a quadro. */
+.yh-track button[data-year] {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: grid;
+  justify-items: center;
+  width: 112px;
+  padding: 0 0 4px;
+  border: 0;
+  border-radius: 18px;
+  background: none;
+  color: var(--mute);
+}
+.yh-track button[data-year] > span {
+  display: grid;
+  justify-items: center;
+  gap: 1px;
+  transform-origin: top center;
+}
+.yh-track b {
+  font: 600 15px var(--head);
+}
+.yh-track small {
+  font-size: 12.5px;
+}
+.yh-track button[data-year]:hover,
+.yh-track button[data-year][aria-pressed="true"] {
+  color: var(--ink);
+}
+.yh-track .yh-arrow {
+  position: absolute;
+  /* Ao lado do rótulo da frente. */
+  top: 182px;
+  z-index: 200;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+  color: var(--mute);
+}
+.yh-track .yh-arrow:hover {
+  background: color-mix(in srgb, var(--ink) 12%, transparent);
+  color: var(--ink);
+}
+.yh-prev {
+  left: calc(50% - 94px);
+}
+.yh-next {
+  left: calc(50% + 62px);
+}
+.yh-prev svg {
+  transform: rotate(90deg);
+}
+.yh-next svg {
+  transform: rotate(-90deg);
+}
+/* Sem WebGL: bolinhas em CSS, onde ficaria cada buraco. */
+.yh-off .yh-cv {
+  display: none;
+}
+.yh-off .yh-track button[data-year]::before {
+  content: "";
+  position: absolute;
+  top: calc(var(--r) - 11px);
+  left: calc(50% - 11px);
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #000;
+  box-shadow: 0 0 0 1.6px var(--accent-text);
+  opacity: var(--fade);
+}
+@media (max-width: 1080px) {
+  .yh-track button[data-year] {
+    width: 98px;
+  }
+}

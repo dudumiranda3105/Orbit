@@ -1,0 +1,218 @@
+.pf-sky {
+  position: relative;
+  margin-top: 46px;
+  isolation: isolate;
+}
+.pf-sky > svg {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+}
+.pf-nebula {
+  position: absolute;
+  left: -4%;
+  top: -4%;
+  width: 108%;
+  height: 102%;
+  object-fit: cover;
+  z-index: -1;
+  filter: blur(46px) saturate(1.3);
+  opacity: 0;
+  mask: radial-gradient(closest-side, #000, transparent);
+}
+.pf-nebula.on {
+  opacity: 0.42;
+}
+.pf-dust,
+.pf-twig circle {
+  fill: var(--ink);
+}
+.pf-twig path {
+  fill: none;
+  stroke: var(--accent-text);
+  opacity: 0.32;
+}
+.pf-twig circle {
+  opacity: 0.7;
+}
+.pf-line {
+  fill: none;
+  stroke: var(--accent-text);
+  stroke-width: 1.2;
+  opacity: 0.5;
+  stroke-dasharray: 1.01 2;
+}
+.pf-run {
+  fill: none;
+  stroke: var(--accent-text);
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-dasharray: 1.01 2;
+  filter: drop-shadow(0 0 5px var(--accent-text));
+}
+.pf-star {
+  fill: var(--accent-text);
+}
+.pf-halo {
+  fill: none;
+  stroke: var(--accent-text);
+  opacity: 0.28;
+}
+.pf-node.on .pf-star {
+  transform: scale(1.7);
+  filter: drop-shadow(0 0 8px var(--accent-text));
+}
+.pf-node.on .pf-halo {
+  opacity: 0.7;
+  transform: scale(1.45);
+}
+#perfil .pf-fav {
+  position: absolute;
+  display: block;
+  padding: 0;
+  border: 0;
+  background: none;
+  border-radius: 14px;
+  color: var(--ink);
+  text-decoration: none;
+  filter: none;
+}
+.pf-fav > img,
+.pf-fav-empty {
+  display: block;
+  width: 100%;
+  object-fit: cover;
+  border-radius: 14px;
+  background: var(--surface2);
+}
+.pf-fav-empty {
+  display: grid;
+  place-items: center;
+  padding: 12px;
+  text-align: center;
+  font: 600 13px var(--head), sans-serif;
+  color: var(--mute);
+  overflow: hidden;
+}
+.pf-fav.on > :is(img, .pf-fav-empty) {
+  box-shadow:
+    0 0 0 2px var(--accent-text),
+    0 16px 50px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.pf-crown {
+  position: absolute;
+  left: 50%;
+  top: -33px;
+  translate: -50% 0;
+  color: var(--accent-text);
+}
+.pf-pin {
+  position: absolute;
+  left: 50%;
+  bottom: 10px;
+  translate: -50% 0;
+  padding: 6px 12px;
+  border-radius: 99px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font: 600 12.5px var(--head), sans-serif;
+  opacity: 0;
+}
+.pf-fav:is(:hover, :focus-visible) .pf-pin {
+  opacity: 1;
+}
+.pf-sky p {
+  position: absolute;
+  transform: translateX(-50%);
+  text-align: center;
+  pointer-events: none;
+}
+.pf-sky p b {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font: 600 14px/1.3 var(--head), sans-serif;
+  color: var(--mute);
+  text-wrap: balance;
+}
+.pf-sky p span {
+  display: block;
+  margin-top: 1px;
+  font-size: 13px;
+  color: var(--mute);
+}
+.pf-sky p.on b {
+  color: var(--ink);
+}
+#perfil .pf-invite {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  margin-top: 18px;
+  padding: 18px;
+  border: 1px dashed color-mix(in srgb, var(--ink) 16%, transparent);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--mute);
+  font-size: 13px;
+  text-align: left;
+  text-decoration: none;
+  filter: none;
+}
+#perfil .pf-invite:hover {
+  border-color: var(--accent-text);
+}
+.pf-invite > svg {
+  flex: none;
+  color: var(--accent-text);
+}
+.pf-invite b {
+  display: block;
+  color: var(--ink);
+  font: 600 14px var(--head), sans-serif;
+  margin-bottom: 2px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .pf-line {
+    transition: stroke-dashoffset 1.6s 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+  }
+  .pf-sky:not([data-lit]) .pf-line {
+    stroke-dashoffset: 1.01;
+  }
+  .pf-run {
+    animation: pf-run 0.7s cubic-bezier(0.3, 0.1, 0.2, 1) both;
+  }
+  .pf-twig {
+    transition: opacity 0.8s 1.2s;
+  }
+  .pf-sky:not([data-lit]) .pf-twig {
+    opacity: 0;
+  }
+  .pf-star,
+  .pf-halo {
+    transition:
+      transform 0.5s 0.15s cubic-bezier(0.3, 1.6, 0.5, 1),
+      opacity 0.4s;
+  }
+  .pf-nebula {
+    transition: opacity 0.8s;
+  }
+  .pf-sky p b {
+    transition: color 0.3s;
+  }
+  #perfil .pf-fav {
+    transition: translate 0.45s cubic-bezier(0.3, 1.4, 0.5, 1);
+  }
+  #perfil .pf-fav.on {
+    translate: 0 -8px;
+  }
+}
+@keyframes pf-run {
+  from {
+    stroke-dashoffset: 1.01;
+  }
+}

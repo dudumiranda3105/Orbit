@@ -2,38 +2,8 @@
 
 /* Mantém os banners alinhados à barra superior. */
 body.over .hero,
-body.over .pbanner,
-body.over .prof-hero,
-[data-theme="light"] .hero.hero-home {
+body.over .prof-hero {
   margin-top: calc(-1 * var(--orbit-header-height));
-}
-
-/* Botões e controles base */
-.btn {
-  height: 41px;
-  padding: 0 20px;
-  font-size: 14px;
-  gap: 8px;
-  justify-content: center;
-}
-
-.btn.icon-only {
-  width: 41px;
-  height: 41px;
-  padding: 0;
-  flex: none;
-}
-
-.btn.sm {
-  height: 34px;
-  padding: 0 15px;
-  font-size: 13px;
-}
-
-.btn.sm.icon-only {
-  width: 34px;
-  height: 34px;
-  padding: 0;
 }
 
 .card {
@@ -45,7 +15,7 @@ body.over .prof-hero,
 .wrap {
   max-width: 1300px;
   margin: 0 auto;
-  padding: 12px 36px 60px;
+  padding: 26px 36px 60px;
 }
 
 .title {
@@ -60,14 +30,8 @@ body.over .prof-hero,
   font-size: 14px;
 }
 
-.toolbar {
-  gap: 12px;
-  margin: 16px 0 13px;
-}
-
 /* ---------- Home ---------- */
-.hero.hero-home,
-[data-theme="light"] .hero.hero-home {
+.hero.hero-home {
   height: 520px;
   min-height: 460px;
   background-color: var(--bg);
@@ -91,29 +55,13 @@ body.over .prof-hero,
     );
 }
 
-[data-theme="light"] .hero.hero-home::after {
-  background:
-    linear-gradient(0deg, var(--bg) 4%, transparent 46%),
-    linear-gradient(
-      90deg,
-      rgba(9, 9, 12, 0.88) 0%,
-      rgba(9, 9, 12, 0.62) 38%,
-      rgba(9, 9, 12, 0.28) 66%,
-      rgba(9, 9, 12, 0.64) 100%
-    ),
-    linear-gradient(180deg, rgba(0, 0, 0, 0.56) 0%, transparent 24%),
-    linear-gradient(0deg, rgba(9, 9, 12, 0.72) 10%, transparent 62%);
-}
-
-.hero.hero-home .in,
-[data-theme="light"] .hero.hero-home .in {
+.hero.hero-home .in {
   left: max(36px, calc((100% - 1300px) / 2 + 36px));
   bottom: 84px;
   max-width: 450px;
 }
 
-.hero.hero-home .when,
-[data-theme="light"] .hero.hero-home .when {
+.hero.hero-home .when {
   font-size: 13px;
   margin-bottom: 8px;
 }
@@ -156,143 +104,26 @@ body.over .prof-hero,
   font-size: 11.5px;
 }
 
-.home-body {
-  max-width: 1300px;
-  margin: 8px auto 0;
-  padding: 0 36px 64px;
-}
-
-.home-hd {
-  margin-bottom: 13px;
-}
-
-.home-hd h2 {
-  font-size: 18px;
-}
-
-.home-hd a {
-  font-size: 12.5px;
-}
-
-.home-shelf {
-  gap: 15px;
-}
-
-.home-split {
-  gap: 38px;
-  margin-top: 42px;
-}
-
-.closed {
-  gap: 20px;
-  padding-top: 4px;
-}
-
-.closed-card {
-  width: 102px;
-}
-
-.closed-card b {
-  font-size: 12.5px;
-  margin-top: 9px;
-}
-
-.closed-card small {
-  font-size: 11.5px;
-  margin-top: 2px;
-}
-
-.recent-list .it {
-  gap: 12px;
-  padding: 10px 0;
-}
-
-.recent-list .ico {
-  width: 38px;
-  height: 38px;
-  border-radius: 9px;
-}
-
-.recent-list .it-main b {
-  font-size: 13.5px;
-}
-
-.recent-list .it-main small,
-.recent-list .it .r {
-  font-size: 11.5px;
-}
-
-/* Desempenho da Home: evita blur contínuo nas capas e nos anéis */
-#home .c.cover-cinematic .cover-pill,
-#home .c.cover-cinematic .cover-shared-pill,
-#home .c.cover-cinematic .cover-more-btn,
-#home .c.cover-cinematic .cover-play-btn {
-  backdrop-filter: none;
-  background: rgba(10, 13, 22, 0.86);
-}
-
-#home .c.cover-cinematic .cover-overlay .cover-play-btn {
-  background: var(--accent, #7b5cd6);
-}
-
-#home .c.cover-cinematic .cover-overlay .cover-play-btn.install {
-  background: rgba(16, 20, 32, 0.92);
-}
-
-#home .horizon-rim {
-  animation: none;
-  box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 42%, transparent);
-}
-
-#home .horizon-rim::before {
-  content: none;
-}
-
 /* ---------- Biblioteca ---------- */
 #biblioteca .title h1 {
   font-size: clamp(27px, 2.6vw, 36px);
 }
 
-#biblioteca .title span {
+#biblioteca .title .lib-count {
   padding: 4px 10px;
   font-size: 12.5px;
 }
 
-#biblioteca .toolbar {
-  margin: 16px 0 13px;
-  gap: 9px;
-}
-
-#biblioteca .filters {
-  padding-bottom: 14px;
-}
-
 #biblioteca .grid {
+  position: relative;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 160px), 1fr));
-  gap: 24px 16px;
-  margin-top: 20px;
+  gap: 0 16px;
+  margin-top: 22px;
 }
 
 #biblioteca[data-density="compact"] .grid {
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 134px), 1fr));
-  gap: 18px 12px;
-}
-
-#biblioteca .c .t {
-  margin-top: 9px;
-  font-size: 13.5px;
-}
-
-#biblioteca .c .meta {
-  font-size: 12px;
-}
-
-#biblioteca[data-density="compact"] .c .t {
-  font-size: 12.5px;
-}
-
-#biblioteca[data-density="compact"] .c .meta {
-  font-size: 11px;
+  gap: 0 12px;
 }
 
 /* Desempenho da biblioteca: elimina blur/animações pesadas em centenas de cards */
@@ -300,47 +131,29 @@ body.over .prof-hero,
   animation: none;
 }
 
+/* Cópias de quem saiu da grade: ficam atrás e não reacendem nada. */
+#biblioteca .lib-ghosts {
+  position: relative;
+  height: 0;
+}
+#biblioteca .lib-ghost * {
+  animation: none !important;
+  transition: none !important;
+}
+
+/* content-visibility corta o que passa da caixa: o padding guarda espaço para
+   o brilho, a elevação e o balão do nome, e a margem negativa devolve o lugar. */
 #biblioteca .lib-card-slot {
   content-visibility: auto;
-  contain-intrinsic-size: 160px 275px;
+  contain-intrinsic-size: auto 160px auto 290px;
+  padding: 10px 8px 24px;
+  margin: -10px -8px 0;
 }
 
 #biblioteca[data-density="compact"] .lib-card-slot {
-  contain-intrinsic-size: 134px 235px;
-}
-
-#biblioteca .c.cover-cinematic .art {
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
-  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-#biblioteca .c.cover-cinematic:is(:hover, :focus-within) .art {
-  box-shadow: 0 10px 22px rgba(0, 0, 0, 0.42);
-}
-
-#biblioteca .c.cover-cinematic .cover-pill,
-#biblioteca .c.cover-cinematic .cover-shared-pill,
-#biblioteca .c.cover-cinematic .cover-more-btn,
-#biblioteca .c.cover-cinematic .cover-play-btn {
-  backdrop-filter: none;
-  background: rgba(10, 13, 22, 0.86);
-}
-
-#biblioteca .c.cover-cinematic .cover-overlay .cover-play-btn {
-  background: var(--accent, #7b5cd6);
-}
-
-#biblioteca .c.cover-cinematic .cover-overlay .cover-play-btn.install {
-  background: rgba(16, 20, 32, 0.92);
-}
-
-#biblioteca .horizon-rim {
-  animation: none;
-  box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 42%, transparent);
-}
-
-#biblioteca .horizon-rim::before {
-  content: none;
+  contain-intrinsic-size: auto 134px auto 245px;
+  padding: 10px 6px 24px;
+  margin: -10px -6px 0;
 }
 
 .lib-more {
@@ -349,108 +162,7 @@ body.over .prof-hero,
   padding: 24px 0 8px;
 }
 
-/* ---------- Detalhes do jogo ---------- */
-#jogo .hero.short {
-  height: clamp(340px, 46vh, 470px);
-}
-
-#jogo .hero.short .in {
-  left: max(36px, calc((100% - 1300px) / 2 + 36px));
-}
-
-#jogo .hero.short .stats {
-  right: max(36px, calc((100% - 1300px) / 2 + 36px));
-  padding: 14px 19px;
-  gap: 18px;
-  border-radius: 15px;
-}
-
-#jogo .hero .btns {
-  align-items: center;
-  gap: 10px;
-}
-
-#jogo .hero .btns > .btn.acc {
-  min-width: 0;
-  padding: 0 24px;
-  justify-content: center;
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.32);
-}
-
-#jogo .hero .btns .btn.glass.icon-only {
-  width: 41px;
-  height: 41px;
-  padding: 0;
-  border-radius: 999px;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.2);
-}
-
-#jogo .hero .glogo {
-  height: clamp(78px, 10.5vh, 114px);
-  max-width: min(40vw, 400px);
-}
-
-#jogo .hero .in h1 {
-  font-size: clamp(32px, 4.1vw, 54px);
-}
-
-#jogo .stats > div + div {
-  padding-left: 18px;
-}
-
-#jogo .stats .num {
-  font-size: 22px;
-}
-
-#jogo .stats span:not(.num) {
-  font-size: 12px;
-}
-
-#jogo .achievement-heading {
-  margin-bottom: 12px;
-}
-
-#jogo .achievement-heading h2 {
-  font-size: 21px;
-}
-
-#jogo .achievement-heading span {
-  font-size: 13px;
-}
-
-#jogo .facts {
-  border-radius: 15px;
-}
-
-#gameAch .ar {
-  padding: 12px 9px;
-}
-
 /* ---------- Conquistas & listas compartilhadas ---------- */
-.side2 {
-  grid-template-columns: minmax(0, 1fr) 316px;
-  gap: 28px;
-}
-
-.ach-side {
-  gap: 18px;
-}
-
-.nums {
-  gap: 10px;
-}
-
-.nums .num {
-  font-size: 24px;
-}
-
-.nums span {
-  font-size: 12px;
-}
-
-.day-title {
-  font-size: 13.5px;
-}
 
 .ar {
   grid-template-columns: 46px minmax(0, 1fr) auto;
@@ -476,102 +188,6 @@ body.over .prof-hero,
   font-size: 12px;
 }
 
-/* ---------- Estatísticas (dentro do Perfil) ---------- */
-.pstats {
-  gap: 12px;
-  margin-bottom: 18px;
-}
-
-.pstats .card {
-  padding: 16px 18px;
-}
-
-.pstats .num {
-  font-size: 26px;
-}
-
-.pstats span:not(.num) {
-  font-size: 12px;
-}
-
-.pgrid {
-  gap: 18px;
-}
-
-/* ---------- Configurações ---------- */
-#config .cfg {
-  grid-template-columns: 236px minmax(0, 1fr);
-  gap: 32px;
-}
-
-#config .cnav {
-  top: 96px;
-}
-
-#config .cnav button {
-  gap: 10px;
-  font-size: 14.5px;
-  padding: 10px 12px;
-}
-
-#config .cfg-content {
-  gap: 26px;
-}
-
-#config .sec {
-  scroll-margin-top: 96px;
-}
-
-#config .sec-head {
-  margin-bottom: 10px;
-}
-
-#config .sec-head h2 {
-  font-size: 19px;
-  margin-bottom: 4px;
-  gap: 9px;
-}
-
-#config .sec-head .sec-desc {
-  font-size: 13.5px;
-}
-
-#config .cfg-group {
-  gap: 13px;
-}
-
-#config .cfg-subcard {
-  padding: 9px 20px 16px;
-}
-
-#config .cfg-subcard > h3 {
-  font-size: 15.5px;
-  margin: 11px 0 4px;
-}
-
-#config .cfg-subcard > .sec-desc {
-  font-size: 13.5px;
-}
-
-#config .opt {
-  padding: 16px 0;
-  gap: 16px;
-}
-
-#config .opt .lead {
-  width: 37px;
-  height: 37px;
-  border-radius: 9px;
-}
-
-#config .opt .tx b {
-  font-size: 14.5px;
-}
-
-#config .opt .tx span {
-  font-size: 13.5px;
-}
-
 .link-inline {
   color: var(--accent-text);
   font-weight: 500;
@@ -594,48 +210,22 @@ body.over .prof-hero,
 }
 
 @media (max-width: 1080px) {
-  .wrap,
-  .home-body {
+  .wrap {
     padding-inline: 26px;
   }
-  .hero.hero-home .in,
-  [data-theme="light"] .hero.hero-home .in,
-  #jogo .hero.short .in {
+  .hero.hero-home .in {
     left: 26px;
-  }
-  #jogo .hero.short .stats {
-    right: 26px;
   }
   .legend {
     right: 26px;
   }
-  .side2 {
-    grid-template-columns: 1fr;
-  }
-}
-
-@media (max-width: 860px) {
-  #jogo .hero.short {
-    height: 380px;
-  }
-  #jogo .hero.short .in {
-    left: 5%;
-    bottom: 118px;
-  }
-  #jogo .hero.short .stats {
-    left: 5%;
-    right: auto;
-    bottom: 30px;
-  }
 }
 
 @media (max-width: 720px) {
-  .wrap,
-  .home-body {
+  .wrap {
     padding-inline: 18px;
   }
-  .hero.hero-home,
-  [data-theme="light"] .hero.hero-home {
+  .hero.hero-home {
     height: 410px;
     min-height: 360px;
   }

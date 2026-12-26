@@ -1,8 +1,8 @@
 //! Leitura do cache binário KeyValues da conta selecionada, sem alterar a Steam.
 use super::steam_local::STEAM_ID64_BASE;
-use crate::db::achievements::SchemaAch;
+use crate::db::achievements::{SchemaAch, STEAM_ICON_BASE};
 use serde_json::{Map, Value};
-use std::{fs, path::Path};
+use std::{collections::HashMap, fs, path::Path};
 
 fn take<'a>(data: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
     let (head, tail) = data.split_at_checked(n)?;
@@ -57,14 +57,33 @@ pub(crate) fn schema_alias(dir: &Path, app: u32) -> Option<String> {
 }
 
 // Appinfo v42: índice por AppID, tabela de chaves e blocos KeyValues.
-// Só precisamos de common.name e common.type. Ignorar versões desconhecidas.
+// Só precisamos de common.name, type e clienticon. Ignorar versões desconhecidas.
 fn word(data: &[u8], offset: usize) -> Option<u32> {
     Some(u32::from_le_bytes(
         data.get(offset..)?.get(..4)?.try_into().ok()?,
     ))
 }
 
-fn common(mut block: &[u8], keys: &[&str], app: u32) -> Option<(String, String)> {
+/// Lê o valor de um campo de `tag`, já sem a chave. Tipo desconhecido ou dado truncado: `None`.
+fn skip(data: &mut &[u8], tag: u8, depth: usize) -> Option<()> {
+    match tag {
+        0 if depth < 20 => loop {
+            let tag = take(data, 1)?[0];
+            if tag == 8 {
+                return Some(());
+            }
+            take(data, 4)?;
+            skip(data, tag, depth + 1)?;
+        },
+        1 => string(data).map(drop),
+        2 | 3 | 4 | 6 => take(data, 4).map(drop),
+        7 | 10 => take(data, 8).map(drop),
+        _ => None,
+    }
+}
+
+/// Nome, tipo e hash do ícone. O que vier quebrado depois do nome e do tipo só custa o ícone.
+fn common(mut block: &[u8], keys: &[&str], app: u32) -> Option<(String, String, Option<String>)> {
     let field = |data: &mut &[u8]| {
         let tag = take(data, 1)?[0];
         let key = word(take(data, 4)?, 0)? as usize;
@@ -78,27 +97,36 @@ fn common(mut block: &[u8], keys: &[&str], app: u32) -> Option<(String, String)>
     {
         return None;
     }
-    let (mut name, mut kind) = (String::new(), String::new());
-    for _ in 0..16 {
-        match field(&mut block)? {
-            (1, "name") => name = string(&mut block)?,
-            (1, "type") => kind = string(&mut block)?,
-            (1, _) => {
-                string(&mut block)?;
+    let (mut name, mut kind, mut icon) = (String::new(), String::new(), None);
+    // O fim de `common` (tag 8) não tem chave, então `field` também para ali ou no fim do bloco.
+    while block.first() != Some(&8) {
+        let Some((tag, key)) = field(&mut block) else { break };
+        if tag != 1 {
+            if skip(&mut block, tag, 0).is_none() {
+                break;
             }
-            (2, _) => {
-                take(&mut block, 4)?;
-            }
-            _ => break,
+            continue;
         }
-        if !name.trim().is_empty() && !kind.is_empty() {
-            return Some((name, kind));
+        let Some(value) = string(&mut block) else { break };
+        match key {
+            "name" if name.trim().is_empty() => name = value,
+            "type" if kind.is_empty() => kind = value,
+            "clienticon" if value.len() == 40 && value.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                icon = Some(value)
+            }
+            _ => {}
         }
     }
-    None
+    (!name.trim().is_empty() && !kind.is_empty()).then_some((name, kind, icon))
 }
 
-fn catalog_file(data: &[u8], out: &mut std::collections::HashMap<u32, String>) -> Option<()> {
+pub(crate) struct CatalogApp {
+    pub name: String,
+    /// Hash do ícone (`common.clienticon`).
+    pub icon: Option<String>,
+}
+
+fn catalog_file(data: &[u8], out: &mut HashMap<u32, CatalogApp>) -> Option<()> {
     if word(data, 0)? != 0x0756442a {
         return None;
     }
@@ -124,17 +152,17 @@ fn catalog_file(data: &[u8], out: &mut std::collections::HashMap<u32, String>) -
         if end > data.len() || end - offset < 44 || word(data, offset + 30) != Some(app) {
             continue;
         }
-        if let Some((name, kind)) = data.get(offset..end).and_then(|b| common(b, &keys, app)) {
+        if let Some((name, kind, icon)) = data.get(offset..end).and_then(|b| common(b, &keys, app)) {
             if kind.eq_ignore_ascii_case("game") {
-                out.insert(app, name);
+                out.insert(app, CatalogApp { name, icon });
             }
         }
     }
     Some(())
 }
 
-pub(crate) fn catalog(dir: &Path) -> std::collections::HashMap<u32, String> {
-    let mut out = std::collections::HashMap::new();
+pub(crate) fn catalog(dir: &Path) -> HashMap<u32, CatalogApp> {
+    let mut out = HashMap::new();
     let root = dir.join("appcache/appinfo");
     if root.is_dir() {
         for n in 0..256 {
@@ -217,7 +245,7 @@ fn decode(stats: &Value, cache: &Value, app: u32) -> Option<Vec<(SchemaAch, Opti
             let icon = |field: &str| {
                 display[field].as_str()
                 .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.'))
-                .map(|file| format!("https://cdn.cloudflare.steamstatic.com/steamcommunity/public/images/apps/{app}/{file}"))
+                .map(|file| format!("{STEAM_ICON_BASE}{app}/{file}"))
             };
             let at = cache[group]["AchievementTimes"][bit]
                 .as_i64()
@@ -246,13 +274,76 @@ mod tests {
         let mut block = vec![0; 20];
         block.extend_from_slice(b"\0\0\0\0\0\x02\x01\0\0\0\x2a\0\0\0\0\x02\0\0\0\x01\x03\0\0\0Title\0\x01\x04\0\0\0Game\0");
         let keys = ["appinfo", "appid", "common", "name", "type"];
-        assert_eq!(
-            common(&block, &keys, 42),
-            Some(("Title".into(), "Game".into()))
-        );
+        assert_eq!(common(&block, &keys, 42), parsed("Title", "Game", None));
         assert!(common(&block, &keys, 43).is_none());
         assert!(common(&block[..32], &keys, 42).is_none());
     }
+    const KEYS: [&str; 8] = ["appinfo", "appid", "common", "name", "type", "clienticon", "associations", "0"];
+    const HASH: &str = "b830a7fe1880ee85614322be91d9903078708945";
+
+    fn parsed(name: &str, kind: &str, icon: Option<&str>) -> Option<(String, String, Option<String>)> {
+        Some((name.into(), kind.into(), icon.map(Into::into)))
+    }
+    fn field(tag: u8, key: u32, value: &[u8]) -> Vec<u8> {
+        [&[tag][..], &key.to_le_bytes(), value].concat()
+    }
+    fn text(key: u32, value: &str) -> Vec<u8> {
+        field(1, key, &[value.as_bytes(), &[0]].concat())
+    }
+    /// Bloco de um app 42 com os campos dados dentro de `common`.
+    fn block(fields: &[Vec<u8>]) -> Vec<u8> {
+        let mut block = vec![0; 20];
+        block.extend(field(0, 0, &[]));
+        block.extend(field(2, 1, &42u32.to_le_bytes()));
+        block.extend(field(0, 2, &[]));
+        block.extend(fields.concat());
+        block.extend([8, 8, 8]);
+        block
+    }
+    /// `associations { 0 { name, type } } ` com `name` e `type` que não são os do jogo.
+    fn nested() -> Vec<u8> {
+        [field(0, 6, &[]), field(0, 7, &[]), text(3, "Studio"), text(4, "developer"), vec![8, 8]].concat()
+    }
+
+    #[test]
+    fn icon_is_read_after_nested_objects() {
+        let mut many: Vec<_> = (0..20).map(|_| field(2, 7, &[0; 4])).collect();
+        many.extend([text(3, "Title"), nested(), text(4, "Game"), nested(), field(7, 7, &[0; 8]), text(5, HASH)]);
+        assert_eq!(common(&block(&many), &KEYS, 42), parsed("Title", "Game", Some(HASH)));
+    }
+
+    #[test]
+    fn icon_before_the_name_is_kept() {
+        let b = block(&[text(5, HASH), text(3, "Title"), text(4, "Game")]);
+        assert_eq!(common(&b, &KEYS, 42), parsed("Title", "Game", Some(HASH)));
+    }
+
+    #[test]
+    fn invalid_hash_is_ignored() {
+        let not_hex = "z".repeat(40);
+        let long = format!("{HASH}a");
+        for bad in ["", "abc", &not_hex, &long, "../../b830a7fe1880ee85614322be91d99030787"] {
+            let b = block(&[text(3, "Title"), text(4, "Game"), text(5, bad)]);
+            assert_eq!(common(&b, &KEYS, 42), parsed("Title", "Game", None), "{bad}");
+        }
+    }
+
+    #[test]
+    fn broken_data_after_name_and_type_only_loses_the_icon() {
+        let start = [text(3, "Title"), text(4, "Game")];
+        let full = block(&[start[0].clone(), start[1].clone(), nested(), text(5, HASH)]);
+        let kept = block(&start).len() - 3;
+        for end in kept..full.len() {
+            let got = common(&full[..end], &KEYS, 42).unwrap_or_else(|| panic!("corte em {end}"));
+            assert_eq!((got.0.as_str(), got.1.as_str()), ("Title", "Game"));
+        }
+        // Tipo desconhecido, chave fora da tabela e aninhamento fundo demais.
+        for bad in [field(5, 7, &[0; 4]), field(1, 99, b"x\0"), field(0, 6, &[]).repeat(5000)] {
+            let b = block(&[start[0].clone(), start[1].clone(), bad, text(5, HASH)]);
+            assert_eq!(common(&b, &KEYS, 42), parsed("Title", "Game", None));
+        }
+    }
+
     #[test]
     fn reads_multiple_groups_and_requires_bit_and_time() {
         let stats = json!({"1":{"type":"ACHIEVEMENTS","bits":{"31":{"name":"A"}}},

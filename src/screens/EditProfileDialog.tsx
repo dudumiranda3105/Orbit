@@ -1,43 +1,39 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { Button, GameController, MagnifyingGlass, Plus, SkyDialog, UploadSimple, X } from "../ui";
 import {
-  Cpu,
-  CrownSimple,
-  GameController,
-  MagnifyingGlass,
-  Plus,
-  Trash,
-  UploadSimple,
-  X,
-} from "../components/OrbitActionIcons";
-import {
-  detectPcSpecs,
   pickImage,
-  setSetup,
   updateGame,
   updateProfile,
+  type AvatarShape,
   type GameCard,
   type ProfileView,
-  type SetupItem,
 } from "../lib/api";
-import { background } from "../lib/media";
+import { media } from "../lib/media";
 import { saveCloudProfile, syncOrbitAvatarToDiscord } from "../lib/supabase";
-import { coverCandidates } from "../components/Cover";
-import { CustomSelect } from "../components/CustomSelect";
-
-export const SETUP_ICON_OPTIONS = [
-  { value: "cpu", label: "Processador" },
-  { value: "graphics-card", label: "Placa de vídeo" },
-  { value: "memory", label: "Memória" },
-  { value: "hard-drives", label: "Armazenamento" },
-  { value: "monitor", label: "Monitor" },
-  { value: "game-controller", label: "Controle" },
-  { value: "keyboard", label: "Teclado" },
-  { value: "mouse", label: "Mouse" },
-  { value: "headphones", label: "Áudio" },
-] as const;
+import { useCoverSrc } from "../components/useCoverSrc";
+import "./EditProfileDialog.css";
 
 const norm = (s: string) =>
   s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+
+/** Jogos do seletor desenhados por vez: com centenas, a grade inteira trava. */
+const PAGE = 60;
+
+const SHAPES: [AvatarShape, string][] = [
+  ["round", "Redonda"],
+  ["square", "Quadrada"],
+];
+
+function Art({ game }: { game: GameCard }) {
+  const { src, onError } = useCoverSrc(game);
+  return src ? (
+    <img src={media(src)} alt="" loading="lazy" decoding="async" onError={onError} />
+  ) : (
+    <span className="epf-noart">
+      <GameController size={22} />
+    </span>
+  );
+}
 
 export function EditProfileDialog({
   profile,
@@ -50,33 +46,26 @@ export function EditProfileDialog({
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const [name, setName] = useState(profile.name);
   const [bio, setBio] = useState(profile.bio);
   const [avatar, setAvatar] = useState<string | null>(profile.avatar);
   const [banner, setBanner] = useState<string | null>(profile.banner);
+  const [shape, setShape] = useState<AvatarShape>(profile.avatarShape ?? "round");
   const [favIds, setFavIds] = useState<(number | null)[]>(() =>
     Array.from({ length: 5 }, (_, i) => profile.favorites[i]?.id ?? null),
   );
   const [activeSlot, setActiveSlot] = useState<number | null>(null);
   const [gameSearch, setGameSearch] = useState("");
-  const [items, setItems] = useState<SetupItem[]>(() =>
-    profile.setup.map((s) => ({ ...s })),
-  );
+  const [limit, setLimit] = useState(PAGE);
   const [busy, setBusy] = useState(false);
-  const [detecting, setDetecting] = useState(false);
   const [error, setError] = useState("");
-
-  useEffect(() => {
-    const d = dialog.current!;
-    if (d.showModal) d.showModal();
-    else d.open = true;
-    return () => d.close?.();
-  }, []);
+  const shapes = useRef<HTMLDivElement>(null);
+  const slots = useRef<HTMLDivElement>(null);
+  const search = useRef<HTMLInputElement>(null);
 
   const gameById = useMemo(
-    () => new Map(games.map((g) => [g.id, g])),
-    [games],
+    () => new Map([...profile.favorites, ...games].map((g) => [g.id, g])),
+    [games, profile.favorites],
   );
 
   const filteredGames = useMemo(() => {
@@ -84,6 +73,8 @@ export function EditProfileDialog({
     if (!q) return games;
     return games.filter((g) => norm(g.name).includes(q));
   }, [games, gameSearch]);
+
+  const chosen = favIds.flatMap((id) => (id !== null && gameById.get(id)) || []);
 
   async function chooseImage(target: "avatar" | "banner") {
     setError("");
@@ -98,6 +89,24 @@ export function EditProfileDialog({
     }
   }
 
+  function onShapeKey(e: KeyboardEvent) {
+    if (!/^Arrow(Left|Right|Up|Down)$/.test(e.key)) return;
+    e.preventDefault();
+    const next = shape === "round" ? 1 : 0;
+    setShape(SHAPES[next][0]);
+    shapes.current?.querySelectorAll("button")[next].focus();
+  }
+
+  function pickSlot(slot: number | null) {
+    setActiveSlot(slot);
+    setGameSearch("");
+    setLimit(PAGE);
+  }
+
+  function focusSlot(slot: number) {
+    slots.current?.querySelectorAll<HTMLButtonElement>(".epf-slot-btn")[slot].focus();
+  }
+
   function assignFavorite(slotIndex: number, gameId: number) {
     setFavIds((prev) => {
       const next = prev.map((id) => (id === gameId ? null : id));
@@ -107,8 +116,18 @@ export function EditProfileDialog({
     const nextEmpty = favIds.findIndex(
       (id, idx) => idx > slotIndex && id === null,
     );
-    setActiveSlot(nextEmpty >= 0 ? nextEmpty : null);
-    setGameSearch("");
+    if (nextEmpty < 0) {
+      pickSlot(null);
+      focusSlot(slotIndex);
+      return;
+    }
+    setActiveSlot(nextEmpty);
+    // sem busca a lista fica onde está; com busca ela recomeça e o foco vai para o campo
+    if (gameSearch) {
+      setGameSearch("");
+      setLimit(PAGE);
+      search.current?.focus();
+    }
   }
 
   function clearFavorite(slotIndex: number) {
@@ -117,32 +136,7 @@ export function EditProfileDialog({
       next[slotIndex] = null;
       return next;
     });
-  }
-
-  async function autoDetectSpecs() {
-    if (detecting) return;
-    setDetecting(true);
-    setError("");
-    try {
-      const detected = await detectPcSpecs();
-      if (!detected.length) {
-        setError("Não foi possível detectar os componentes do PC.");
-        return;
-      }
-      setItems((prev) => {
-        const next = [...prev];
-        for (const d of detected) {
-          const idx = next.findIndex((it) => it.icon === d.icon);
-          if (idx >= 0) next[idx] = d;
-          else next.push(d);
-        }
-        return next;
-      });
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setDetecting(false);
-    }
+    focusSlot(slotIndex);
   }
 
   async function submit() {
@@ -156,6 +150,7 @@ export function EditProfileDialog({
         name: finalName,
         bio: finalBio,
         avatar,
+        avatarShape: shape,
         banner,
       });
       const cloud = await saveCloudProfile({
@@ -165,19 +160,6 @@ export function EditProfileDialog({
       if (avatar !== profile.avatar) {
         void syncOrbitAvatarToDiscord(true);
       }
-
-      const cleanedSetup = items
-        .map((it) => ({
-          icon: it.icon || "cpu",
-          name: it.name.trim(),
-          kind:
-            it.kind.trim() ||
-            SETUP_ICON_OPTIONS.find((o) => o.value === (it.icon || "cpu"))
-              ?.label ||
-            "",
-        }))
-        .filter((it) => it.name);
-      await setSetup(cleanedSetup);
 
       const initialIds = Array.from(
         { length: 5 },
@@ -216,311 +198,224 @@ export function EditProfileDialog({
     }
   }
 
+  const initial = (name.trim()[0] || "J").toUpperCase();
+
   return (
-    <dialog
-      ref={dialog}
-      className="dlg edit-profile-dlg"
-      aria-labelledby="edit-profile-title"
-      onCancel={(e) => {
-        e.preventDefault();
-        if (!busy) onClose();
-      }}
-      onClick={(e) => {
-        if (e.target === dialog.current && !busy) {
-          const r = dialog.current.getBoundingClientRect();
-          if (
-            e.clientX < r.left ||
-            e.clientX > r.right ||
-            e.clientY < r.top ||
-            e.clientY > r.bottom
-          ) {
-            onClose();
-          }
-        }
-      }}
-    >
-      <div className="ep-header">
-        <div>
-          <h2 id="edit-profile-title">Editar perfil</h2>
-          <p>Personalize sua identidade, banner, jogos favoritos e setup do PC.</p>
-        </div>
-        <button
-          type="button"
-          className="dismiss ep-close"
-          aria-label="Fechar"
-          onClick={onClose}
-          disabled={busy}
-        >
-          <X size={20} />
-        </button>
-      </div>
-
-      <form
-        className="ep-form"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void submit();
-        }}
-      >
-        <div className="ep-scroll">
-        <fieldset disabled={busy} className="edit-fields ep-body">
-          {/* Identidade: Preview integrado de Banner + Avatar */}
-          <section className="ep-card">
-            <div className="ep-hero-preview">
-              <div className="edit-banner-card ep-banner" style={background(banner)}>
-                <div className="ep-banner-scrim" />
-                <button
-                  type="button"
-                  className="btn glass sm edit-banner-btn"
-                  onClick={() => chooseImage("banner")}
-                >
-                  <UploadSimple size={16} />
-                  Escolher banner
-                </button>
-              </div>
-              <div className="ep-avatar-row">
-                <div className="av ep-av-lg" style={background(avatar)}>
-                  {!avatar && (name[0] || "J")}
+    <SkyDialog labelledBy="edit-profile-title" busy={busy} onClose={onClose}>
+      {(close) => (
+        <div className="sky-grid">
+          <div className="sky-left">
+            <div className={"epf-card" + (shape === "square" ? " square" : "")}>
+              <button
+                type="button"
+                className="epf-banner"
+                aria-label="Trocar banner"
+                aria-describedby="epf-banner-size"
+                disabled={busy}
+                onClick={() => void chooseImage("banner")}
+              >
+                {banner && <img src={media(banner)} alt="" decoding="async" />}
+                <span className={"epf-over" + (banner ? "" : " always")}>
+                  <b>
+                    <UploadSimple size={24} />
+                    Trocar banner
+                  </b>
+                  <span id="epf-banner-size">Recomendado: 1800 x 600 px</span>
+                </span>
+              </button>
+              <button
+                type="button"
+                className="epf-photo"
+                aria-label="Trocar foto"
+                disabled={busy}
+                onClick={() => void chooseImage("avatar")}
+              >
+                {avatar ? (
+                  <img src={media(avatar)} alt="" decoding="async" />
+                ) : (
+                  <span className="epf-initial">{initial}</span>
+                )}
+                <span className={"epf-over" + (avatar ? "" : " always")}>
+                  <UploadSimple size={22} />
+                  Trocar foto
+                </span>
+              </button>
+              <b className="epf-name">{name.trim() || "Seu nome"}</b>
+              {bio.trim() && <p className="epf-bio">{bio}</p>}
+              {chosen.length > 0 && (
+                <div className={"epf-card-favs" + (chosen.length > 4 ? " five" : "")}>
+                  {chosen.map((g) => (
+                    <span key={g.id} title={g.name}>
+                      <Art game={g} />
+                    </span>
+                  ))}
                 </div>
-                <div className="ep-avatar-meta">
-                  <strong>{name.trim() || "Seu perfil"}</strong>
-                  <button
-                    type="button"
-                    className="btn soft sm"
-                    onClick={() => chooseImage("avatar")}
-                  >
-                    <UploadSimple size={15} />
-                    Escolher foto
-                  </button>
-                </div>
-              </div>
+              )}
             </div>
-
-            <div className="ep-identity-fields">
-              <div className="field">
-                <label htmlFor="pf-name">Nome</label>
-                <input
-                  id="pf-name"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  required
-                />
+            <dl className="epf-sizes">
+              <div>
+                <dt>Foto recomendada</dt>
+                <dd>512 x 512 px</dd>
               </div>
+              <div>
+                <dt>Banner recomendado</dt>
+                <dd>1800 x 600 px</dd>
+              </div>
+              <div>
+                <dt>Formatos</dt>
+                <dd>JPG, PNG, WEBP</dd>
+              </div>
+            </dl>
+          </div>
 
-              <div className="field">
-                <label htmlFor="pf-bio">Bio</label>
+          <form
+            className="sky-right"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void submit();
+            }}
+          >
+            <h2 id="edit-profile-title">Editar perfil</h2>
+            <fieldset disabled={busy} className="sky-body">
+              <div className="sky-field">
+                <span id="epf-shape">Formato da foto</span>
+                <div className="epf-shapes" role="radiogroup" aria-labelledby="epf-shape" ref={shapes} onKeyDown={onShapeKey}>
+                  {SHAPES.map(([key, label]) => (
+                    <button
+                      type="button"
+                      role="radio"
+                      key={key}
+                      data-shape={key}
+                      aria-checked={shape === key}
+                      tabIndex={shape === key ? 0 : -1}
+                      onClick={() => setShape(key)}
+                    >
+                      {avatar ? <img src={media(avatar)} alt="" decoding="async" /> : <i aria-hidden="true" />}
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <label className="sky-field">
+                Nome
+                <input value={name} onChange={(e) => setName(e.target.value)} required />
+              </label>
+              <label className="sky-field">
+                Bio
                 <textarea
-                  id="pf-bio"
                   rows={3}
                   value={bio}
                   placeholder="Fale um pouco sobre o que você joga"
                   onChange={(e) => setBio(e.target.value)}
                 />
-              </div>
-            </div>
-          </section>
+              </label>
 
-          {games.length > 0 && (
-            <section className="ep-card edit-section">
-              <div className="ep-card-head">
-                <h4>Jogos favoritos</h4>
-                <span className="lbl">
-                  Clique em uma posição para escolher a capa
-                </span>
-              </div>
-              <div className="fav-slots">
-                {favIds.map((gid, idx) => {
-                  const chosen = gid !== null ? gameById.get(gid) : null;
-                  const coverUrl = chosen ? coverCandidates(chosen)[0] : null;
-                  const isPicking = activeSlot === idx;
-                  return (
-                    <div
-                      key={idx}
-                      className={
-                        "fav-slot" +
-                        (idx === 0 ? " first" : "") +
-                        (isPicking ? " active" : "")
-                      }
-                    >
-                      <button
-                        type="button"
-                        className="fav-slot-btn"
-                        aria-label={`Favorito posição ${idx + 1}`}
-                        onClick={() =>
-                          setActiveSlot(isPicking ? null : idx)
-                        }
-                      >
-                        <div
-                          className={
-                            "art fav-slot-art" + (!coverUrl ? " empty" : "")
-                          }
-                          style={background(coverUrl)}
-                        >
-                          {idx === 0 && (
-                            <span className="slot-crown" title="Favorito #1">
-                              <CrownSimple size={14} weight="fill" />
-                            </span>
-                          )}
-                          <span className="slot-num">#{idx + 1}</span>
-                          {!coverUrl && (
-                            <span className="slot-empty">
-                              <Plus size={18} />
-                            </span>
+              {games.length > 0 && (
+                <div className="sky-field" role="group" aria-labelledby="epf-favs">
+                  <span id="epf-favs">Jogos favoritos</span>
+                  <div className="epf-slots" ref={slots}>
+                    {favIds.map((id, idx) => {
+                      const game = id !== null ? gameById.get(id) : undefined;
+                      return (
+                        <div key={idx} className="epf-slot">
+                          <button
+                            type="button"
+                            className="epf-slot-btn"
+                            aria-label={`Favorito posição ${idx + 1}`}
+                            aria-pressed={activeSlot === idx}
+                            title={game?.name}
+                            onClick={() => pickSlot(activeSlot === idx ? null : idx)}
+                          >
+                            {game ? <Art key={game.id} game={game} /> : <Plus size={20} />}
+                            <em>{idx + 1}</em>
+                          </button>
+                          {game && (
+                            <button
+                              type="button"
+                              className="epf-clear"
+                              aria-label={`Remover favorito ${idx + 1}`}
+                              onClick={() => clearFavorite(idx)}
+                            >
+                              <X size={12} />
+                            </button>
                           )}
                         </div>
-                        <span className="fav-slot-name">
-                          {chosen ? chosen.name : "Escolher"}
-                        </span>
-                      </button>
-                      {chosen && (
-                        <button
-                          type="button"
-                          className="slot-clear"
-                          aria-label={`Remover favorito ${idx + 1}`}
-                          onClick={() => clearFavorite(idx)}
-                        >
-                          <X size={12} weight="bold" />
-                        </button>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-
-              {activeSlot !== null && (
-                <div className="fav-picker">
-                  <div className="fav-picker-head">
-                    <span>Escolhendo favorito #{activeSlot + 1}</span>
-                    <div className="fav-search">
-                      <MagnifyingGlass size={16} />
-                      <input
-                        placeholder="Filtrar seus jogos…"
-                        value={gameSearch}
-                        onChange={(e) => setGameSearch(e.target.value)}
-                        autoFocus
-                      />
-                    </div>
-                  </div>
-                  <div className="fav-picker-grid">
-                    {filteredGames.map((g) => {
-                      const coverUrl = coverCandidates(g)[0];
-                      const selectedRank = favIds.indexOf(g.id);
-                      return (
-                        <button
-                          key={g.id}
-                          type="button"
-                          className={
-                            "fav-pick-card" +
-                            (selectedRank >= 0 ? " picked" : "")
-                          }
-                          onClick={() => assignFavorite(activeSlot, g.id)}
-                        >
-                          <div
-                            className={"art" + (!coverUrl ? " empty" : "")}
-                            style={background(coverUrl)}
-                          >
-                            {!coverUrl && <GameController size={22} />}
-                            {selectedRank >= 0 && (
-                              <span className="slot-num">
-                                #{selectedRank + 1}
-                              </span>
-                            )}
-                          </div>
-                          <span>{g.name}</span>
-                        </button>
                       );
                     })}
-                    {!filteredGames.length && (
-                      <p className="empty-list">Nenhum jogo encontrado.</p>
-                    )}
                   </div>
+
+                  {activeSlot !== null && (
+                    <div className="epf-picker">
+                      <span>Escolhendo favorito {activeSlot + 1}</span>
+                      <div className="epf-search">
+                        <MagnifyingGlass size={16} />
+                        <input
+                          ref={search}
+                          className="sky-input"
+                          aria-label="Filtrar seus jogos"
+                          placeholder="Filtrar seus jogos…"
+                          value={gameSearch}
+                          onChange={(e) => {
+                            setGameSearch(e.target.value);
+                            setLimit(PAGE);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") e.preventDefault();
+                          }}
+                          autoFocus
+                        />
+                      </div>
+                      <div
+                        className="epf-grid"
+                        key={gameSearch}
+                        onScroll={(e) => {
+                          const el = e.currentTarget;
+                          if (el.scrollTop + el.clientHeight >= el.scrollHeight - 200)
+                            setLimit((n) => Math.min(n + PAGE, filteredGames.length));
+                        }}
+                      >
+                        {filteredGames.slice(0, limit).map((g) => {
+                          const rank = favIds.indexOf(g.id);
+                          return (
+                            <button
+                              key={g.id}
+                              type="button"
+                              className="epf-pick"
+                              aria-label={g.name}
+                              aria-pressed={rank >= 0}
+                              onClick={() => assignFavorite(activeSlot, g.id)}
+                            >
+                              <span className="epf-pick-art">
+                                <Art game={g} />
+                                {rank >= 0 && <em>{rank + 1}</em>}
+                              </span>
+                              <span className="epf-pick-name">{g.name}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {!filteredGames.length && <p>Nenhum jogo encontrado.</p>}
+                    </div>
+                  )}
                 </div>
               )}
-            </section>
-          )}
-
-          <section className="ep-card edit-section">
-            <div className="ep-card-head">
-              <h4>Setup</h4>
-              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                <button
-                  type="button"
-                  className="btn soft sm"
-                  disabled={detecting}
-                  onClick={() => void autoDetectSpecs()}
-                >
-                  <Cpu size={16} />
-                  {detecting ? "Detectando…" : "Detectar do PC"}
-                </button>
-                <button
-                  type="button"
-                  className="btn soft sm"
-                  onClick={() =>
-                    setItems((prev) => [
-                      ...prev,
-                      { icon: "cpu", name: "", kind: "" },
-                    ])
-                  }
-                >
-                  <Plus size={16} />
-                  Adicionar item
-                </button>
-              </div>
+            </fieldset>
+            {error && (
+              <p role="alert" className="sky-error">
+                {error}
+              </p>
+            )}
+            <div className="sky-foot">
+              <Button onClick={close} disabled={busy}>
+                Cancelar
+              </Button>
+              <Button type="submit" variant="accent" disabled={busy}>
+                {busy ? "Salvando…" : "Salvar alterações"}
+              </Button>
             </div>
-            <div className="edit-setup-list">
-              {items.map((it, idx) => (
-                <div key={idx} className="edit-setup-row">
-                  <CustomSelect
-                    ariaLabel={`Ícone do item ${idx + 1}`}
-                    value={it.icon}
-                    options={SETUP_ICON_OPTIONS}
-                    onChange={(icon) => {
-                      const label =
-                        SETUP_ICON_OPTIONS.find((o) => o.value === icon)
-                          ?.label ?? "";
-                      const next = [...items];
-                      next[idx] = { ...next[idx], icon, kind: label };
-                      setItems(next);
-                    }}
-                  />
-                  <input
-                    placeholder="Nome do componente"
-                    value={it.name}
-                    onChange={(e) => {
-                      const next = [...items];
-                      next[idx] = { ...next[idx], name: e.target.value };
-                      setItems(next);
-                    }}
-                  />
-                  <button
-                    type="button"
-                    className="btn soft sm icon-only"
-                    aria-label="Remover item"
-                    onClick={() =>
-                      setItems((prev) => prev.filter((_, i) => i !== idx))
-                    }
-                  >
-                    <Trash size={16} />
-                  </button>
-                </div>
-              ))}
-            </div>
-          </section>
-        </fieldset>
+          </form>
         </div>
-
-        <div className="ep-footer">
-          {error ? <p role="alert" className="ep-error">{error}</p> : <span />}
-          <div className="actions ep-actions">
-            <button type="button" className="btn soft sm" onClick={onClose} disabled={busy}>
-              Cancelar
-            </button>
-            <button type="submit" className="btn acc sm" disabled={busy}>
-              {busy ? "Salvando…" : "Salvar alterações"}
-            </button>
-          </div>
-        </div>
-      </form>
-    </dialog>
+      )}
+    </SkyDialog>
   );
 }

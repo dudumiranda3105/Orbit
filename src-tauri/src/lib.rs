@@ -7,7 +7,10 @@ mod discord;
 mod emu;
 mod logship;
 mod error;
+mod identify;
 mod merge;
+mod orbit_games;
+mod retro;
 mod secrets;
 mod sources;
 mod stats;
@@ -17,7 +20,11 @@ mod tracker;
 mod watcher;
 use commands::Runtime;
 pub use error::{AppError, AppResult};
-use std::sync::{Arc, Mutex};
+use sources::steam_api::{SteamApi, SteamPublic};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -88,6 +95,59 @@ fn unlocked(app: &AppHandle, events: Vec<watcher::NewUnlock>) -> AppResult<()> {
     res
 }
 
+/// Quanto o aviso espera pelo nome e ícone da Steam antes de sair como está.
+const NAMES_LIMIT: Duration = Duration::from_secs(6);
+
+/// Um save novo chega só com nomes técnicos: busca a lista dos jogos do lote que precisam.
+async fn name_unlocks(
+    db: &db::Db,
+    events: &[watcher::NewUnlock],
+    api: Option<&SteamApi>,
+    user: Option<&str>,
+    public: &SteamPublic,
+    limit: Duration,
+) {
+    let mut games: Vec<i64> = vec![];
+    for e in events {
+        let unnamed = db.conn().query_row(
+            "SELECT a.name=a.api_name OR g.name='Jogo '||coalesce(g.steam_appid,'')
+             FROM achievements a JOIN games g ON g.id=a.game_id WHERE a.id=?1",
+            [e.achievement_id],
+            |r| r.get::<_, bool>(0),
+        );
+        if unnamed.unwrap_or(false) && !games.contains(&e.game_id) {
+            games.push(e.game_id);
+        }
+    }
+    let fetch = async {
+        for game in games {
+            if let Err(e) = emu::metadata::complete_list(db, api, user, public, game).await {
+                log_error!("Orbit: conquistas do jogo {game}: {e}");
+            }
+        }
+    };
+    if tokio::time::timeout(limit, fetch).await.is_err() {
+        log_error!("Orbit: a Steam demorou e o aviso saiu sem completar os nomes");
+    }
+}
+
+/// Chamado pela thread do observador, às vezes com ele travado: só agenda o aviso.
+fn announce(app: AppHandle, events: Vec<watcher::NewUnlock>) {
+    tauri::async_runtime::spawn(async move {
+        let db = app.state::<Runtime>().db.clone();
+        let user = commands::prefs(&db).ok().and_then(|s| s.steam_id);
+        let api = commands::steam().unwrap_or_else(|e| {
+            log_error!("Orbit: {e}");
+            None
+        });
+        let public = SteamPublic::default();
+        name_unlocks(&db, &events, api.as_ref(), user.as_deref(), &public, NAMES_LIMIT).await;
+        if let Err(e) = unlocked(&app, events) {
+            log_error!("Orbit: {e}");
+        }
+    });
+}
+
 fn dispatch(
     db: &db::Db,
     events: Vec<watcher::NewUnlock>,
@@ -128,7 +188,9 @@ fn background(handle: AppHandle) {
     }
     tracker::run_tracker(db.clone(), handle.clone());
     logship::run_worker(db.clone());
+    orbit_games::run(handle.clone());
     tauri::async_runtime::spawn(async move {
+        commands::look_for_emulator_folders(handle.clone()).await;
         if let Err(e) = refresh_folders(&handle.state::<Runtime>().watcher, || {
             commands::watch_paths(&db)
         }) {
@@ -137,6 +199,7 @@ fn background(handle: AppHandle) {
         if let Err(e) = commands::synchronize(handle.clone(), true, false).await {
             log_error!("Orbit: {e}");
         }
+        tauri::async_runtime::spawn(retro::run(handle.clone()));
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(300)).await;
             if let Err(e) = commands::synchronize(handle.clone(), false, false).await {
@@ -173,6 +236,7 @@ pub fn run() {
             commands::install_game,
             commands::recent_unlocks,
             commands::unlock_timeline,
+            commands::achievements_overview,
             commands::recent_sessions,
             commands::get_profile,
             commands::update_profile,
@@ -184,22 +248,32 @@ pub fn run() {
             commands::read_avatar_file,
             commands::set_discord_avatar_url,
             commands::unlink_steam_account,
+            commands::skip_local_steam,
             commands::set_secret,
             commands::steam_family_qr_begin,
             commands::steam_family_qr_poll,
             commands::steam_family_disconnect,
             commands::account_status,
             commands::list_folders,
+            commands::orbit_games_suggestion,
+            commands::create_orbit_games,
             commands::add_folder,
             commands::set_folder_enabled,
             commands::remove_folder,
             commands::inspect_exe,
+            commands::identify_game,
+            commands::set_game_appid,
+            commands::dismiss_identify,
             commands::add_manual_game,
             commands::search_covers,
             commands::pick_image,
             commands::test_toast,
             commands::sync_now,
-            commands::detect_steam
+            commands::detect_steam,
+            commands::retro_connect,
+            commands::retro_disconnect,
+            commands::retro_sync,
+            commands::open_retro_page
         ])
         .setup(|app| {
             logfile::record(concat!("Orbit ", env!("CARGO_PKG_VERSION"), " iniciado"));
@@ -209,17 +283,22 @@ pub fn run() {
             let s = commands::prefs(&db)?;
             let callback = app.handle().clone();
             // Criado vazio já aqui: pastas adicionadas antes do segundo plano começar não se perdem.
-            let w = watcher::AchievementWatcher::new(db.clone(), move |events| {
-                if let Err(e) = unlocked(&callback, events) {
-                    log_error!("Orbit: {e}");
-                }
+            let mut w = watcher::AchievementWatcher::new(db.clone(), move |events| {
+                announce(callback.clone(), events)
             });
+            let absent = emu::places::known_places()
+                .into_iter()
+                .filter(|p| !p.is_dir())
+                .collect();
+            w.opened(chrono::Utc::now().timestamp(), absent);
             app.manage(Runtime {
                 db,
+                playing_since: w.since(),
                 watcher: Mutex::new(Some(w)),
                 playing: Mutex::new(vec![]),
                 discord: Arc::new(discord::DiscordRpc::new()),
                 syncing: tokio::sync::Mutex::new(()),
+                public: Default::default(),
             });
             let open = MenuItem::with_id(app, "open", "Abrir Orbit", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Sair", true, None::<&str>)?;
@@ -301,6 +380,108 @@ mod regression_tests {
         .unwrap();
         assert!(sent);
         assert_eq!(signals, ["unlock", "library-changed"]);
+    }
+
+    fn unnamed_unlock() -> (db::Db, Vec<watcher::NewUnlock>) {
+        let db = db::Db::open_in_memory().unwrap();
+        db.conn()
+            .execute_batch(
+                "INSERT INTO games(id,name,norm_name,steam_appid) VALUES(1,'Jogo 42','jogo 42',42);
+        INSERT INTO sources(game_id,kind,store_id) VALUES(1,'emu','RUNE:42');
+        INSERT INTO achievements(id,game_id,api_name,name) VALUES(1,1,'WIN','WIN');
+        INSERT INTO unlocks VALUES(1,1,'emu',0);",
+            )
+            .unwrap();
+        (db, vec![watcher::NewUnlock { achievement_id: 1, game_id: 1 }])
+    }
+
+    async fn announced(
+        s: &httpmock::MockServer,
+        limit: Duration,
+    ) -> Vec<commands::AchievementView> {
+        let (db, events) = unnamed_unlock();
+        let public = SteamPublic::new(&s.base_url(), &s.base_url());
+        name_unlocks(&db, &events, None, None, &public, limit).await;
+        let mut shown = vec![];
+        dispatch(&db, events, |_, _| {}, |a, _| {
+            shown.push(a.clone());
+            Ok(())
+        })
+        .unwrap();
+        shown
+    }
+
+    async fn steam_server(delay: Duration) -> httpmock::MockServer {
+        let s = httpmock::MockServer::start_async().await;
+        // A loja não conhece o número: o título vem da lista.
+        s.mock_async(|w, t| {
+            w.path("/IStoreBrowseService/GetItems/v1/");
+            t.status(200).body(r#"{"response":{}}"#);
+        })
+        .await;
+        s.mock_async(|w, t| {
+            w.path("/IPlayerService/GetGameAchievements/v1/");
+            t.status(200).delay(delay).body(r#"{"response":{"achievements":[
+                {"internal_name":"WIN","localized_name":"Vencer","icon":"a.jpg","icon_gray":"b.jpg","hidden":false,"player_percent_unlocked":"12.5"}
+            ]}}"#);
+        })
+        .await;
+        s.mock_async(|w, t| {
+            w.path("/stats/42/achievements/");
+            t.status(200)
+                .body("<playerstats><game><gameName>Nome XML</gameName></game></playerstats>");
+        })
+        .await;
+        s
+    }
+
+    #[tokio::test]
+    async fn notice_carries_the_achievement_name_and_icon() {
+        let s = steam_server(Duration::ZERO).await;
+        let shown = announced(&s, Duration::from_secs(6)).await;
+        assert_eq!(shown.len(), 1);
+        assert_eq!((shown[0].name.as_str(), shown[0].game_name.as_str()), ("Vencer", "Nome XML"));
+        assert!(shown[0].icon.as_deref().is_some_and(|i| i.ends_with("42/a.jpg")));
+    }
+
+    #[tokio::test]
+    async fn the_notice_does_not_wait_for_the_name_repair() {
+        let s = steam_server(Duration::ZERO).await;
+        let (db, events) = unnamed_unlock();
+        db.conn().execute("UPDATE games SET name='Meu', norm_name='meu'", []).unwrap();
+        let public = SteamPublic::new(&s.base_url(), &s.base_url());
+        name_unlocks(&db, &events, None, None, &public, Duration::from_secs(6)).await;
+        assert_eq!(db::settings::get::<i64>(&db, "storeName:1").unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn notice_still_shows_when_steam_does_not_answer() {
+        let s = steam_server(Duration::from_secs(5)).await;
+        let started = std::time::Instant::now();
+        let shown = announced(&s, Duration::from_millis(200)).await;
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].name, "WIN");
+    }
+
+    #[tokio::test]
+    async fn notice_keeps_the_list_when_only_the_title_is_slow() {
+        let s = httpmock::MockServer::start_async().await;
+        s.mock_async(|w, t| {
+            w.path("/IPlayerService/GetGameAchievements/v1/");
+            t.status(200).body(
+                r#"{"response":{"achievements":[{"internal_name":"WIN","localized_name":"Vencer"}]}}"#,
+            );
+        })
+        .await;
+        s.mock_async(|w, t| {
+            w.path("/stats/42/achievements/");
+            t.status(200).delay(Duration::from_secs(5)).body("<playerstats/>");
+        })
+        .await;
+        let shown = announced(&s, Duration::from_millis(1500)).await;
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].name, "Vencer");
     }
 
     #[test]

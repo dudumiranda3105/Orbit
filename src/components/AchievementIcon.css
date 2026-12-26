@@ -1,0 +1,13 @@
+.ad-icon {
+  flex: none;
+  object-fit: cover;
+}
+.ad-noico {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  border-radius: 7px;
+  background: var(--surface2);
+  color: var(--mute);
+  font-style: normal;
+}

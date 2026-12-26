@@ -1,5 +1,6 @@
 //! Leitores de arquivos de conquistas de emuladores (Goldberg, CODEX, RUNE).
 
+use rusqlite::OptionalExtension;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -10,6 +11,7 @@ use crate::error::{AppError, AppResult};
 
 pub mod codex;
 pub mod goldberg;
+pub mod places;
 
 const MAX_DEPTH: usize = 4;
 const BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
@@ -174,6 +176,22 @@ fn existing_path(settings: &Path, rel: Option<&Value>) -> Option<String> {
 
 /// Apenas imagens copiadas para a pasta autorizada pelo protocolo asset.
 pub fn store_schema(db: &crate::db::Db, game: i64, appid: Option<u32>, schema: &[SchemaAch]) -> AppResult<()> {
+    {
+        // Lista de um número que a pessoa trocou não volta.
+        let conn = db.conn();
+        let current: Option<u32> = conn
+            .query_row("SELECT steam_appid FROM games WHERE id=?", [game], |r| r.get(0))
+            .optional()?
+            .flatten();
+        let other = match (current, appid) {
+            (Some(current), Some(appid)) => current != appid,
+            (_, None) => !crate::merge::replaced_appids(&conn, game)?.is_empty(),
+            _ => false,
+        };
+        if other {
+            return Ok(());
+        }
+    }
     let database = db.conn().path().map(PathBuf::from);
     let cache = database.as_deref().and_then(Path::parent).map(|dir| {
         let key = appid.map(|id| id.to_string()).unwrap_or_else(|| format!("local-{game}"));

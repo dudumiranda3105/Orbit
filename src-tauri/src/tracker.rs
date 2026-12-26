@@ -19,7 +19,7 @@ pub struct GameDir {
     pub dir: PathBuf,
     pub exe: Option<PathBuf>,
 }
-fn normalized(p: &Path) -> PathBuf {
+pub(crate) fn normalized(p: &Path) -> PathBuf {
     let text = p.to_string_lossy().replace('/', "\\").to_lowercase();
     let mut out = PathBuf::new();
     for c in Path::new(text.strip_prefix(r"\\?\").unwrap_or(&text)).components() {
@@ -145,6 +145,25 @@ impl SessionTracker {
         });
         events
     }
+    /// Acompanha origens que mudaram de jogo (junção) e larga as que não existem mais.
+    /// `owners` é origem -> jogo.
+    pub fn follow(&mut self, owners: &HashMap<i64, i64>) {
+        for (before, mut a) in std::mem::take(&mut self.active) {
+            let Some(&now) = owners.get(&a.source) else { continue };
+            // Dono novo: grava de novo, mesmo que a gravação no antigo tenha falhado.
+            if now != before {
+                a.saved = a.start;
+            }
+            // Os dois jogos abertos viraram um: fica a sessão mais antiga.
+            if self.active.get(&now).is_none_or(|other| a.start < other.start) {
+                self.active.insert(now, a);
+            }
+        }
+    }
+    /// Início do jogo aberto há mais tempo.
+    pub fn playing_since(&self) -> Option<i64> {
+        self.active.values().map(|a| a.start).min()
+    }
     /// Sessões em andamento que já valem registro: (jogo, origem, início, último visto).
     /// No máximo a cada 30 s por sessão, e só se `last` andou.
     pub fn checkpoints(&mut self) -> Vec<(i64, i64, i64, i64)> {
@@ -166,6 +185,12 @@ impl SessionTracker {
             a.saved = i64::MAX;
         }
     }
+}
+fn source_owners(db: &Db) -> AppResult<HashMap<i64, i64>> {
+    let conn = db.conn();
+    let mut stmt = conn.prepare("SELECT id, game_id FROM sources")?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 fn directories(db: &Db) -> AppResult<Vec<GameDir>> {
     let conn = db.conn();
@@ -230,6 +255,13 @@ pub fn run_tracker(db: Arc<Db>, app: tauri::AppHandle) -> tauri::async_runtime::
                     continue;
                 }
             };
+            match source_owners(&db) {
+                Ok(owners) => tracker.follow(&owners),
+                Err(e) => {
+                    log_error!("Orbit: {e}");
+                    continue;
+                }
+            }
             sys.refresh_processes_specifics(
                 ProcessesToUpdate::All,
                 true,
@@ -242,13 +274,21 @@ pub fn run_tracker(db: Arc<Db>, app: tauri::AppHandle) -> tauri::async_runtime::
                 .collect();
             let events = tracker.tick(chrono::Utc::now().timestamp(), &paths);
             use tauri::Manager;
+            let runtime = app.state::<crate::commands::Runtime>();
+            runtime.playing_since.store(
+                tracker.playing_since().unwrap_or(crate::watcher::NOBODY_PLAYING),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            // Um jogo aberto pode criar a pasta do emulador agora. Sem esperar, para não atrasar a volta.
+            if !tracker.active.is_empty() {
+                tauri::async_runtime::spawn(crate::commands::look_for_emulator_folders(app.clone()));
+            }
             for (game_id, source, start, last) in tracker.checkpoints() {
                 if let Err(e) = sessions::checkpoint(&db, game_id, Some(source), start, last) {
                     log_error!("Orbit: {e}");
                     tracker.stop_checkpoints(game_id);
                 }
             }
-            let runtime = app.state::<crate::commands::Runtime>();
             *runtime.playing.lock().unwrap() = tracker
                 .active
                 .iter()
@@ -372,6 +412,33 @@ mod tests {
         }]
     }
     #[test]
+    fn a_new_owner_is_saved_again_even_after_a_failed_write() {
+        let dirs = |game_id| GameDir { game_id, source_id: 10, dir: r"C:\a".into(), exe: None };
+        let mut t = SessionTracker::new(vec![dirs(1)]);
+        let running = [PathBuf::from(r"C:\a\x.exe")];
+        t.tick(0, &running);
+        t.tick(100, &running);
+        assert_eq!(t.checkpoints().len(), 1);
+        t.stop_checkpoints(1);
+        t.follow(&HashMap::from([(10, 3)]));
+        assert_eq!(t.checkpoints(), [(3, 10, 0, 100)]);
+    }
+
+    #[test]
+    fn a_joined_or_deleted_game_leaves_no_session_on_the_old_id() {
+        let dirs = |game_id, source_id, dir: &str| GameDir { game_id, source_id, dir: dir.into(), exe: None };
+        let mut t = SessionTracker::new(vec![dirs(1, 10, r"C:\a"), dirs(2, 20, r"C:\b")]);
+        let running = [PathBuf::from(r"C:\a\x.exe"), PathBuf::from(r"C:\b\y.exe")];
+        t.tick(0, &running);
+        t.tick(100, &running);
+        // A origem 10 passou para o jogo 3; a 20 sumiu.
+        t.follow(&HashMap::from([(10, 3)]));
+        assert_eq!(t.checkpoints(), [(3, 10, 0, 100)]);
+        t.follow(&HashMap::new());
+        assert_eq!(t.playing_since(), None);
+    }
+
+    #[test]
     fn matches_paths_with_accents_and_different_case() {
         assert_eq!(
             match_process(Path::new("c:/AÇÃO/bin/x.exe"), &dirs()),
@@ -444,6 +511,20 @@ mod tests {
         t.tick(140, &p);
         t.stop_checkpoints(1);
         assert!(t.checkpoints().is_empty());
+    }
+    #[test]
+    fn playing_since_is_the_oldest_open_game() {
+        let mut d = dirs();
+        d.push(GameDir { game_id: 3, source_id: 4, dir: r"C:\Outro".into(), exe: None });
+        let mut t = SessionTracker::new(d);
+        assert_eq!(t.playing_since(), None);
+        t.tick(10, &["c:/ação/g.exe".into()]);
+        t.tick(20, &["c:/ação/g.exe".into(), "c:/outro/g.exe".into()]);
+        assert_eq!(t.playing_since(), Some(10));
+        t.tick(100, &["c:/outro/g.exe".into()]);
+        assert_eq!(t.playing_since(), Some(20));
+        t.tick(200, &[]);
+        assert_eq!(t.playing_since(), None);
     }
     #[test]
     fn short_session_is_dropped() {

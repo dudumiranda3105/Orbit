@@ -1,0 +1,59 @@
+.pf-recent header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 20px;
+}
+#perfil .pf-recent header a {
+  color: var(--mute);
+  font-size: 13.5px;
+  white-space: nowrap;
+}
+#perfil .pf-recent header a:hover {
+  color: var(--ink);
+}
+.pf-recent ul {
+  list-style: none;
+  margin-top: 18px;
+  display: grid;
+  gap: 15px;
+}
+#perfil .pf-recent li a {
+  display: grid;
+  grid-template-columns: 46px minmax(0, 1fr);
+  gap: 14px;
+  align-items: center;
+  border-radius: 11px;
+  color: var(--ink);
+  text-decoration: none;
+}
+#perfil .pf-recent li a:is(:hover, :focus-visible) b {
+  color: var(--accent-text);
+}
+.pf-recent li :is(.ad-icon, .ad-noico) {
+  border-radius: 11px;
+}
+.pf-recent li a > span {
+  min-width: 0;
+}
+.pf-recent li a > span > * {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pf-recent li b {
+  font: 600 14.5px/1.35 var(--head), sans-serif;
+}
+.pf-recent li a > span > span {
+  color: var(--mute);
+  font-size: 13px;
+}
+@media (max-width: 1080px) {
+  #perfil .pf-recent h2 {
+    font-size: 18px;
+  }
+  .pf-recent header {
+    gap: 10px;
+  }
+}

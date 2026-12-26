@@ -1,0 +1,210 @@
+/* Casca dos modais: a tela vira céu. */
+.sky {
+  --sky-e: color-mix(in srgb, var(--surface) 28%, var(--bg));
+  position: fixed;
+  inset: 0;
+  margin: 0;
+  width: 100vw;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  /* o mesmo canto do .app-window: a janela é transparente */
+  border-radius: 22px;
+  background: var(--sky-e);
+  color: var(--ink);
+  text-align: left;
+}
+.sky::backdrop {
+  border-radius: 22px;
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+}
+.sky.sky-small {
+  margin: auto 0;
+  height: fit-content;
+  max-height: 100vh;
+  overflow: hidden auto;
+  border-radius: 0;
+}
+body.win-max .sky,
+body.win-max .sky::backdrop {
+  border-radius: 0;
+}
+.sky:focus {
+  outline: none;
+}
+.sky-out {
+  pointer-events: none;
+}
+/* a página atrás não rola */
+.app-window:has(dialog.sky[open]) {
+  overflow: hidden;
+}
+
+.sky-stars {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  fill: var(--ink);
+  pointer-events: none;
+}
+/* faixa para arrastar a janela, que fica embaixo do modal */
+.sky-drag {
+  position: absolute;
+  z-index: 2;
+  inset: 0 0 auto;
+  height: 40px;
+}
+.sky-x {
+  position: absolute;
+  z-index: 3;
+  top: 28px;
+  right: 28px;
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: var(--surface2);
+  color: var(--ink);
+  cursor: pointer;
+}
+.sky button:not(.btn):not(:disabled):hover {
+  filter: none;
+  text-decoration: none;
+}
+.sky :is(button, input, textarea):focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 3px;
+}
+.sky h2 {
+  margin: 0;
+  font: 600 38px/1.2 var(--head), sans-serif;
+  letter-spacing: -0.03em;
+}
+
+/* prévia à esquerda, campos à direita */
+.sky-grid {
+  position: relative;
+  height: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 500px) minmax(0, 520px);
+  grid-template-rows: minmax(0, 1fr);
+  justify-content: center;
+  align-items: center;
+  gap: 72px;
+  padding: 48px;
+}
+.sky-left {
+  min-width: 0;
+  max-height: 100%;
+  overflow: hidden auto;
+}
+.sky-right {
+  min-width: 0;
+  min-height: 0;
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+.sky-body {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden auto;
+  display: grid;
+  align-content: start;
+  gap: 19px;
+  margin: 24px -8px 0;
+  padding: 5px 8px 6px;
+  border: 0;
+}
+.sky-foot {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 26px;
+}
+.sky-error {
+  flex: none;
+  margin: 14px 0 0;
+  color: var(--danger, #ff6b6b);
+  font-size: 14px;
+}
+.sky-field {
+  display: grid;
+  gap: 8px;
+  font: 600 14.5px var(--head), sans-serif;
+}
+.sky :is(.sky-field input, .sky-field textarea, .sky-input) {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 42px;
+  padding: 10px 15px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--surface2);
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--ink);
+  font: 400 15.5px/1.4 var(--body), sans-serif;
+  resize: none;
+}
+
+@media (max-width: 1080px) {
+  .sky-grid {
+    grid-template-columns: 372px minmax(0, 1fr);
+    gap: 40px;
+    padding: 48px 34px 34px;
+  }
+}
+@media (max-height: 760px) {
+  .sky-grid {
+    align-items: start;
+    padding-block: 48px 28px;
+  }
+  .sky-right {
+    height: 100%;
+  }
+  .sky h2 {
+    font-size: 30px;
+  }
+}
+
+/* só opacidade no céu: escalar o SVG em tela cheia engasga a abertura */
+@media (prefers-reduced-motion: no-preference) {
+  .sky {
+    animation: sky-in 0.24s ease-out;
+    transition: opacity 0.24s;
+  }
+  .sky::backdrop {
+    animation: sky-in 0.24s ease-out;
+  }
+  .sky-left,
+  .sky-right {
+    animation: sky-rise 0.45s cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+  .sky-right {
+    animation-delay: 0.06s;
+  }
+  .sky.sky-out,
+  .sky-out::backdrop {
+    opacity: 0;
+    transition: opacity 0.24s;
+  }
+  @keyframes sky-in {
+    from {
+      opacity: 0;
+    }
+  }
+  @keyframes sky-rise {
+    from {
+      opacity: 0;
+      transform: translateY(16px);
+    }
+  }
+}

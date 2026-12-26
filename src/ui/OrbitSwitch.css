@@ -1,0 +1,101 @@
+.orbit-switch {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 9px;
+  min-height: 40px;
+  padding: 0;
+  color: var(--mute);
+  font-size: 13.5px;
+  cursor: pointer;
+}
+.orbit-switch:not(:disabled):hover {
+  filter: none;
+  text-decoration: none;
+}
+.orbit-switch:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 3px;
+}
+.orbit-switch[aria-checked="true"] {
+  color: var(--ink);
+}
+.orbit-switch i {
+  display: block;
+  flex: none;
+  position: relative;
+  width: 54px;
+  height: 30px;
+}
+.orbit-switch svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.orbit-switch path {
+  stroke-width: 1.75;
+}
+.orbit-switch__ring {
+  stroke: #55555f;
+}
+.orbit-switch:hover .orbit-switch__ring {
+  stroke: #77777f;
+}
+.orbit-switch__lit {
+  stroke: var(--accent-text);
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+}
+.orbit-switch circle {
+  fill: #55555f;
+}
+.orbit-switch b {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #a6a6af;
+  /* o caminho fecha (Z): sem isso a distância para em 100% */
+  offset-path: path("M5 15A22 10 0 0 1 49 15A22 10 0 0 1 5 15Z");
+  offset-distance: 0%;
+  offset-rotate: 0deg;
+}
+.orbit-switch[aria-checked="true"] .orbit-switch__lit {
+  stroke-dashoffset: 0;
+}
+.orbit-switch[aria-checked="true"] circle {
+  fill: var(--accent);
+}
+.orbit-switch[aria-checked="true"] b {
+  /* uma volta inteira e mais meia: para do outro lado */
+  offset-distance: 150%;
+  background: #fff;
+  box-shadow: 0 0 12px 2px var(--accent-text);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .orbit-switch {
+    transition: color 0.2s;
+  }
+  .orbit-switch__lit {
+    transition: stroke-dashoffset 0.45s cubic-bezier(0.4, 0, 0.2, 1);
+  }
+  .orbit-switch circle {
+    transition: fill 0.4s;
+  }
+  .orbit-switch b {
+    transition:
+      offset-distance 0.55s cubic-bezier(0.4, 0, 0.2, 1),
+      background-color 0.4s,
+      box-shadow 0.4s;
+  }
+  .orbit-switch[aria-checked="true"] b {
+    transition-duration: 1s, 0.5s, 0.7s;
+  }
+  .orbit-switch[aria-checked="true"] .orbit-switch__lit {
+    transition-duration: 0.72s;
+  }
+}

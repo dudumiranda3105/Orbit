@@ -1,10 +1,10 @@
 import { useState } from "react";
-import { Eye, Lock, Trophy } from "./OrbitActionIcons";
+import { Eye, Lock, Trophy } from "../ui";
 import { Link } from "react-router-dom";
 import { SourceIcon } from "./SourceIcon";
 import type { AchievementView } from "../lib/api";
 import { background } from "../lib/media";
-import { rarityLabel, relativeDay } from "../lib/format";
+import { rarityLabel, relativeDay, unlockOrigin } from "../lib/format";
 
 export function AchievementRow({
   ach: a,
@@ -22,8 +22,11 @@ export function AchievementRow({
   const [revealed, setRevealed] = useState(false);
   const locked = a.unlockedAt === null,
     icon = locked ? a.iconGray || a.icon : a.icon,
-    rarity = rarityLabel(a.globalPct, a.origin);
-  const maskDesc = !compact && locked && hideLockedDescription && !revealed && Boolean(a.description);
+    rarity = rarityLabel(a.globalPct, a.origin),
+    from = unlockOrigin(a),
+    fromText = [from.text, from.before].filter(Boolean).join(". ");
+  const maskDesc =
+    !compact && locked && (hideLockedDescription || a.hidden) && !revealed && Boolean(a.description);
 
   return (
     <div className={"ar" + (locked ? " lock" : "")}>
@@ -34,7 +37,7 @@ export function AchievementRow({
         <b>{a.name}</b>
         {maskDesc ? (
           <div className="d spoiler-row">
-            <span className="spoiler-text">Descrição oculta</span>
+            <span className="spoiler-text">{a.hidden ? "Conquista secreta" : "Descrição oculta"}</span>
             <button
               type="button"
               className="spoiler-btn"
@@ -51,7 +54,13 @@ export function AchievementRow({
       <div className="r">
         {!compact && (
           <em>
-            {!locked && a.origin && <SourceIcon kind={a.origin} />}
+            {!locked && a.origin && (
+              <span role="img" aria-label={fromText} title={fromText}>
+                <span aria-hidden="true">
+                  <SourceIcon kind={a.origin} />
+                </span>
+              </span>
+            )}
             {showGame && (
               <Link className="g" to={"/jogo/" + a.gameId} title={a.gameName}>
                 {a.gameName}

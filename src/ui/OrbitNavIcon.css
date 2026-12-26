@@ -1,0 +1,72 @@
+.orbit-icon {
+  --orbit-icon-accent: var(--accent-text);
+  width: 24px;
+  height: 24px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.65;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.orbit-icon__accent {
+  stroke: var(--orbit-icon-accent);
+}
+
+.orbit-icon__trail {
+  opacity: 0.58;
+}
+
+.orbit-icon__solid {
+  fill: var(--orbit-icon-accent);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .orbit-icon__motion {
+    transform-box: fill-box;
+    transform-origin: center;
+  }
+
+  a:is(:hover, :focus-visible) .orbit-icon__accretion {
+    animation: orbit-icon-accretion 1.15s ease-in-out;
+  }
+
+  a:is(:hover, :focus-visible) .orbit-icon__planet-ring {
+    animation: orbit-icon-ring-tilt 1.2s ease-in-out;
+  }
+
+  a:is(:hover, :focus-visible) .orbit-icon__starlight {
+    animation: orbit-icon-star-pulse 1s ease-in-out;
+  }
+
+  a:is(:hover, :focus-visible) .orbit-icon__visor-light {
+    animation: orbit-icon-visor-scan 1.05s ease-in-out;
+  }
+
+  a:is(:hover, :focus-visible) .orbit-icon__control-upper {
+    animation: orbit-icon-control-slide 1.1s ease-in-out;
+  }
+
+  a:is(:hover, :focus-visible) .orbit-icon__control-lower {
+    animation: orbit-icon-control-slide 1.1s 80ms ease-in-out;
+  }
+}
+
+@keyframes orbit-icon-accretion {
+  25% { transform: rotate(-5deg) scaleX(0.94); opacity: 0.75; }
+  65% { transform: rotate(6deg) scaleX(1.04); }
+}
+@keyframes orbit-icon-ring-tilt {
+  50% { transform: rotate(9deg) scaleY(1.1); }
+}
+@keyframes orbit-icon-star-pulse {
+  30% { transform: scale(0.78); opacity: 0.54; }
+  65% { transform: scale(1.08); }
+}
+@keyframes orbit-icon-visor-scan {
+  48%, 65% { transform: translateX(4px); }
+}
+@keyframes orbit-icon-control-slide {
+  50% { transform: translate(1.3px, 1.1px); }
+}

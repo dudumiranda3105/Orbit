@@ -12,6 +12,7 @@ pub enum SecretKey {
     SteamFamilyRefreshToken,
     SteamGridDbKey,
     LogWebhook,
+    RetroKey,
 }
 
 impl SecretKey {
@@ -22,6 +23,7 @@ impl SecretKey {
             Self::SteamFamilyRefreshToken => "steam_family_refresh_token",
             Self::SteamGridDbKey => "steamgriddb_api_key",
             Self::LogWebhook => "log_webhook",
+            Self::RetroKey => "retroachievements_key",
         }
     }
 }

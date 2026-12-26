@@ -5,7 +5,7 @@ use serde_json::Value;
 use tokio::sync::Mutex;
 use tokio::time::{sleep, Instant};
 
-use crate::db::achievements::SchemaAch;
+use crate::db::achievements::{SchemaAch, STEAM_ICON_BASE};
 use crate::error::{AppError, AppResult};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -40,6 +40,14 @@ pub struct PublicGameStats {
     pub playtime_minutes: Option<u32>,
     pub schema: Vec<SchemaAch>,
     pub unlocks: Vec<PlayerAch>,
+}
+
+/// Conquista da lista pública (sem chave) de um jogo.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PublicAch {
+    pub schema: SchemaAch,
+    pub hidden: bool,
+    pub global_pct: Option<f64>,
 }
 
 const MIN_GAP: Duration = Duration::from_millis(250);
@@ -644,12 +652,42 @@ fn percent_value(v: &Value) -> Option<f64> {
         .or_else(|| v.as_str()?.trim().parse::<f64>().ok())
 }
 
+/// Um resultado da busca da loja.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoreMatch {
+    pub appid: u32,
+    pub name: String,
+    pub image: Option<String>,
+}
+
+/// Um jogo na consulta em lote da loja.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoreItem {
+    pub appid: u32,
+    /// Falso para número que não existe ou está escondido.
+    pub success: bool,
+    /// 0 jogo, 1 demonstração, 4 DLC, 11 trilha.
+    pub kind: u32,
+    pub name: String,
+    /// Capa em pé, já no caminho com código.
+    pub cover: Option<String>,
+    /// Imagem deitada.
+    pub header: Option<String>,
+}
+
+const ASSETS_BASE: &str = "https://shared.akamai.steamstatic.com/store_item_assets/";
+/// Máximo de números por consulta em lote.
+const ITEMS_PER_REQUEST: usize = 50;
+
+const STORE_BASE: &str = "https://store.steampowered.com";
+
 /// Cliente público da Steam Community (sem chave da Web API) para sincronização automática
 /// de perfil, horas jogadas, conquistas e raridade global.
 pub struct SteamPublic {
     client: reqwest::Client,
     community_base: String,
     api_base: String,
+    store_base: String,
     last_request: Mutex<Option<Instant>>,
 }
 
@@ -660,6 +698,73 @@ impl Default for SteamPublic {
 }
 
 impl SteamPublic {
+    /// Troca a loja por um servidor de teste.
+    #[cfg(test)]
+    pub fn with_store(mut self, base: &str) -> Self {
+        self.store_base = base.trim_end_matches('/').to_string();
+        self
+    }
+
+    fn store_url(&self, path: &str, params: &[(&str, &str)]) -> AppResult<reqwest::Url> {
+        reqwest::Url::parse_with_params(&format!("{}{path}", self.store_base), params)
+            .map_err(|_| AppError::Api("endereço da loja Steam inválido".into()))
+    }
+
+    async fn store_json(&self, url: reqwest::Url) -> AppResult<Value> {
+        let (status, body) = self.get_raw(url.as_str()).await?;
+        if status.as_u16() == 429 {
+            return Err(AppError::Api(RATE_LIMITED_MSG.into()));
+        }
+        if !status.is_success() {
+            return Err(AppError::Api(format!(
+                "a loja Steam respondeu com erro HTTP {}",
+                status.as_u16()
+            )));
+        }
+        parse(&body)
+    }
+
+    /// Busca da loja pelo nome. Traz também DLC e afins: confira com `store_items`.
+    pub async fn search_games(&self, term: &str) -> AppResult<Vec<StoreMatch>> {
+        let url = self.store_url("/api/storesearch/", &[("term", term), ("l", "brazilian"), ("cc", "BR")])?;
+        let json = self.store_json(url).await?;
+        Ok(json["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|i| i["type"].as_str().is_none_or(|t| t == "app"))
+            .filter_map(|i| {
+                Some(StoreMatch {
+                    appid: get_u32(i, "id")?,
+                    name: opt_str(i, "name")?,
+                    image: opt_str(i, "tiny_image").filter(|u| !u.is_empty()),
+                })
+            })
+            .collect())
+    }
+
+    /// Tipo, nome e imagens de vários apps numa consulta só, sem chave.
+    pub async fn store_items(&self, appids: &[u32]) -> AppResult<Vec<StoreItem>> {
+        let mut found = vec![];
+        for chunk in appids.chunks(ITEMS_PER_REQUEST) {
+            let input = serde_json::json!({
+                "ids": chunk.iter().map(|id| serde_json::json!({ "appid": id })).collect::<Vec<_>>(),
+                "context": { "language": "brazilian", "country_code": "BR" },
+                "data_request": { "include_assets": true },
+            });
+            let url = reqwest::Url::parse_with_params(
+                &format!("{}/IStoreBrowseService/GetItems/v1/", self.api_base),
+                &[("input_json", input.to_string())],
+            )
+            .map_err(|_| AppError::Api("endereço da loja Steam inválido".into()))?;
+            let json = self.store_json(url).await?;
+            found.extend(
+                json["response"]["store_items"].as_array().into_iter().flatten().filter_map(store_item),
+            );
+        }
+        Ok(found)
+    }
+
     pub fn new(community_base: &str, api_base: &str) -> Self {
         let client = reqwest::Client::builder()
             .timeout(TIMEOUT)
@@ -669,6 +774,7 @@ impl SteamPublic {
             client,
             community_base: community_base.trim_end_matches('/').to_string(),
             api_base: api_base.trim_end_matches('/').to_string(),
+            store_base: STORE_BASE.into(),
             last_request: Mutex::new(None),
         }
     }
@@ -852,6 +958,56 @@ impl SteamPublic {
         })
     }
 
+    /// Lista completa de conquistas, com secretas e raridade. Não precisa de chave.
+    pub async fn game_achievements(&self, appid: u32) -> AppResult<Vec<PublicAch>> {
+        let url = format!(
+            "{}/IPlayerService/GetGameAchievements/v1/?appid={appid}&language=brazilian",
+            self.api_base
+        );
+        let (status, body) = self.get_raw(&url).await?;
+        if status.as_u16() == 429 {
+            return Err(AppError::Api(RATE_LIMITED_MSG.into()));
+        }
+        if matches!(status.as_u16(), 400 | 403 | 404) {
+            return Ok(vec![]);
+        }
+        ensure_ok(status, &body)?;
+        let json = parse(&body)?;
+        // App inexistente ou sem conquistas: `{"response":{}}`.
+        let Some(items) = json["response"]["achievements"].as_array() else {
+            return Ok(vec![]);
+        };
+        let icon = |a: &Value, key: &str| {
+            opt_str(a, key)
+                .filter(|file| !file.is_empty())
+                .map(|file| format!("{STEAM_ICON_BASE}{appid}/{file}"))
+        };
+        Ok(items
+            .iter()
+            .filter(|a| a.get("archived").and_then(Value::as_bool) != Some(true))
+            .filter_map(|a| {
+                let api_name = get_str(a, "internal_name");
+                if api_name.is_empty() {
+                    return None;
+                }
+                let name = opt_str(a, "localized_name")
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| api_name.clone());
+                Some(PublicAch {
+                    schema: SchemaAch {
+                        api_name,
+                        name,
+                        description: get_str(a, "localized_desc"),
+                        icon: icon(a, "icon"),
+                        icon_gray: icon(a, "icon_gray"),
+                    },
+                    hidden: a.get("hidden").and_then(Value::as_bool) == Some(true),
+                    global_pct: a.get("player_percent_unlocked").and_then(percent_value),
+                })
+            })
+            .collect())
+    }
+
     pub async fn global_percentages(&self, appid: u32) -> AppResult<HashMap<String, f64>> {
         let url = format!(
             "{}/ISteamUserStats/GetGlobalAchievementPercentagesForApp/v2/?gameid={appid}",
@@ -875,6 +1031,23 @@ impl SteamPublic {
         }
         Ok(map)
     }
+}
+
+fn store_item(item: &Value) -> Option<StoreItem> {
+    let assets = &item["assets"];
+    let image = |key: &str| {
+        let format = assets["asset_url_format"].as_str()?;
+        let file = assets[key].as_str().filter(|f| !f.is_empty())?;
+        Some(format!("{ASSETS_BASE}{}", format.replace("${FILENAME}", file)))
+    };
+    Some(StoreItem {
+        appid: get_u32(item, "appid").filter(|&id| id != 0)?,
+        success: item["success"].as_u64() == Some(1),
+        kind: get_u32(item, "type").unwrap_or(0),
+        name: get_str(item, "name"),
+        cover: image("library_capsule"),
+        header: image("header"),
+    })
 }
 
 fn xml_tag(xml: &str, tag: &str) -> Option<String> {
@@ -901,6 +1074,36 @@ fn unescape_xml(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn store_items_reads_the_real_format_fifty_at_a_time() {
+        let server = httpmock::MockServer::start_async().await;
+        let first = server.mock_async(|when, then| {
+            when.path("/IStoreBrowseService/GetItems/v1/")
+                .query_param_includes("input_json", r#""context":{"country_code":"BR","language":"brazilian"},"data_request":{"include_assets":true},"ids":[{"appid":1},"#);
+            then.status(200).body(r#"{"response":{"store_items":[
+                {"item_type":0,"id":298110,"success":1,"visible":true,"name":"Far Cry 4","type":0,"appid":298110,
+                 "assets":{"asset_url_format":"steam/apps/298110/${FILENAME}?t=5","library_capsule":"ab/library_capsule.jpg","header":"header.jpg"}},
+                {"success":15,"visible":false},
+                {"appid":7,"success":1,"type":4,"name":"DLC","assets":{"asset_url_format":"steam/apps/7/${FILENAME}","header":"header.jpg"}}
+            ]}}"#);
+        }).await;
+        let second = server.mock_async(|when, then| {
+            when.path("/IStoreBrowseService/GetItems/v1/")
+                .query_param_includes("input_json", r#""ids":[{"appid":51}]"#);
+            then.status(200).body(r#"{"response":{}}"#);
+        }).await;
+        let public = SteamPublic::new(&server.base_url(), &server.base_url());
+        let found = public.store_items(&(1..=51).collect::<Vec<_>>()).await.unwrap();
+        first.assert_calls_async(1).await;
+        second.assert_calls_async(1).await;
+        let base = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps";
+        assert_eq!(found.len(), 2);
+        assert_eq!((found[0].appid, found[0].success, found[0].kind, found[0].name.as_str()), (298110, true, 0, "Far Cry 4"));
+        assert_eq!(found[0].cover, Some(format!("{base}/298110/ab/library_capsule.jpg?t=5")));
+        assert_eq!(found[0].header, Some(format!("{base}/298110/header.jpg?t=5")));
+        assert_eq!((found[1].kind, found[1].cover.clone()), (4, None));
+    }
+
     #[tokio::test]
     async fn store_429_pauses_owned_and_family_without_removing_unknown_games() {
         let server = httpmock::MockServer::start_async().await;
@@ -934,6 +1137,51 @@ mod tests {
 
     fn api(server: &MockServer) -> SteamApi {
         SteamApi::new(&server.base_url(), KEY.to_string())
+    }
+
+    async fn answer(status: u16, body: &str) -> AppResult<Vec<PublicAch>> {
+        let server = MockServer::start_async().await;
+        server
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/IPlayerService/GetGameAchievements/v1/")
+                    .query_param("appid", "298110")
+                    .query_param("language", "brazilian");
+                then.status(status).body(body);
+            })
+            .await;
+        SteamPublic::new(&server.base_url(), &server.base_url())
+            .game_achievements(298110)
+            .await
+    }
+
+    #[tokio::test]
+    async fn game_achievements_reads_list_icons_and_rarity_without_key() {
+        let list = answer(200, r#"{"response":{"achievements":[
+            {"internal_name":"A","localized_name":"Bem-vindo","localized_desc":"Chegue","icon":"a.jpg","icon_gray":"b.jpg","hidden":false,"player_percent_unlocked":"25.6","archived":false},
+            {"internal_name":"B","localized_name":"","localized_desc":"","icon":"","icon_gray":"","hidden":true,"player_percent_unlocked":3.5},
+            {"internal_name":"C","localized_name":"Velha","archived":true}
+        ]}}"#).await.unwrap();
+        assert_eq!(list.len(), 2);
+        let base = format!("{}298110/", crate::db::achievements::STEAM_ICON_BASE);
+        assert_eq!(list[0].schema.name, "Bem-vindo");
+        assert_eq!(list[0].schema.description, "Chegue");
+        assert_eq!(list[0].schema.icon, Some(format!("{base}a.jpg")));
+        assert_eq!(list[0].schema.icon_gray, Some(format!("{base}b.jpg")));
+        assert_eq!((list[0].hidden, list[0].global_pct), (false, Some(25.6)));
+        assert_eq!(list[1].schema.name, "B");
+        assert_eq!((list[1].schema.icon.clone(), list[1].schema.icon_gray.clone()), (None, None));
+        assert_eq!((list[1].hidden, list[1].global_pct), (true, Some(3.5)));
+    }
+
+    #[tokio::test]
+    async fn game_achievements_empty_and_errors() {
+        assert!(answer(200, r#"{"response":{}}"#).await.unwrap().is_empty());
+        for status in [400, 403, 404] {
+            assert!(answer(status, "").await.unwrap().is_empty());
+        }
+        assert!(matches!(answer(429, "").await, Err(AppError::Api(m)) if m == RATE_LIMITED_MSG));
+        assert!(answer(500, "").await.is_err());
     }
 
     #[tokio::test]

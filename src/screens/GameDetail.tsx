@@ -1,11 +1,15 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { useParams } from "react-router-dom";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { open } from "@tauri-apps/plugin-dialog";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   ArrowSquareOut,
+  Button,
   Check,
+  CrownSimple,
   DotsThree,
+  DownloadSimple,
   Eye,
   EyeSlash,
   FileCode,
@@ -13,66 +17,43 @@ import {
   ImageSquare,
   MagnifyingGlass,
   PencilSimple,
-  SortDescending,
+  Play,
+  SkyDialog,
   SplitHorizontal,
   Star,
-  Trophy,
-} from "../components/OrbitActionIcons";
-import { openUrl } from "@tauri-apps/plugin-opener";
+} from "../ui";
 import {
+  dismissIdentify,
   getGame,
+  getSettings,
   openGameFolder,
+  openRetroPage,
   pickImage,
+  setGameAppid,
   splitSource,
   updateGame,
-  type AchievementView,
+  type GameDetail as Game,
   type GamePatch,
+  type SteamMatch,
 } from "../lib/api";
 import {
+  capitalize,
   formatHours,
+  formatLongDate,
   formatPct,
-  formatShortDate,
+  playTime,
   relativeDay,
   sourceLabel,
 } from "../lib/format";
-import { AchievementRow } from "../components/AchievementRow";
-import { CustomSelect } from "../components/CustomSelect";
+import { media } from "../lib/media";
+import { useGamePlay } from "../lib/useGamePlay";
+import { useCoverSrc } from "../components/useCoverSrc";
+import { GameAchievements, NO_FILTERS, type DayFlash } from "../components/GameAchievements";
+import { GameClimb } from "../components/GameClimb";
+import { baseName, IdentifyGame } from "../components/IdentifyGame";
 import { SharedByAvatars } from "../components/SharedByAvatars";
 import { SourceIcon } from "../components/SourceIcon";
-import { Tabs } from "../components/Tabs";
-import { Banner } from "./Home";
-
-type AchFilter = "all" | "unlocked" | "locked";
-type AchSort = "recent" | "rarity" | "name";
-
-const filterOptions: { value: AchFilter; label: string }[] = [
-  { value: "all", label: "Todas" },
-  { value: "unlocked", label: "Desbloqueadas" },
-  { value: "locked", label: "Bloqueadas" },
-];
-
-function sortAchievements(list: AchievementView[], sort: AchSort) {
-  const copy = [...list];
-  if (sort === "name") {
-    return copy.sort((a, b) => a.name.localeCompare(b.name, "pt-BR"));
-  }
-  if (sort === "rarity") {
-    return copy.sort((a, b) => {
-      const pa = a.globalPct ?? 101;
-      const pb = b.globalPct ?? 101;
-      return pa - pb || a.name.localeCompare(b.name, "pt-BR");
-    });
-  }
-  return copy.sort((a, b) => {
-    const ua = a.unlockedAt !== null ? 1 : 0;
-    const ub = b.unlockedAt !== null ? 1 : 0;
-    if (ua !== ub) return ub - ua;
-    if (a.unlockedAt !== null && b.unlockedAt !== null) {
-      return b.unlockedAt - a.unlockedAt;
-    }
-    return (b.globalPct ?? -1) - (a.globalPct ?? -1);
-  });
-}
+import "./GameDetail.css";
 
 /** Encurta o caminho no meio, mantendo o disco e as duas últimas pastas. */
 export function shortPath(p: string) {
@@ -82,40 +63,212 @@ export function shortPath(p: string) {
   const root = p.match(/^[\\/]{1,2}/)?.[0] ?? "";
   return root + [parts[0], "…", ...parts.slice(-2)].join(separator);
 }
-export function GameDetail() {
-  const id = Number(useParams().id);
-  const client = useQueryClient();
-  const [tab, setTab] = useState<AchFilter>("all");
-  const [sort, setSort] = useState<AchSort>("recent");
-  const [achQuery, setAchQuery] = useState("");
-  const [hideSpoilers, setHideSpoilers] = useState(
-    () => localStorage.getItem("orbit.achievements.hideSpoilers") === "1",
+
+/** O hero do jogo; sem ele, a capa bem desfocada; sem as duas, o fundo liso. */
+function Art({ game: g }: { game: Game }) {
+  const [broken, setBroken] = useState<string | null>(null);
+  const cover = useCoverSrc(g);
+  const hero = g.hero && g.hero !== broken ? g.hero : null;
+  return (
+    <div className="gd-art" aria-hidden="true">
+      {hero ? (
+        <img src={media(hero)} alt="" onError={() => setBroken(hero)} />
+      ) : (
+        cover.src && <img className="gd-blur" src={media(cover.src)} alt="" onError={cover.onError} />
+      )}
+    </div>
   );
-  const [menuOpen, setMenuOpen] = useState(false);
+}
+
+function Title({ game: g }: { game: Game }) {
+  const [broken, setBroken] = useState<string | null>(null);
+  return g.logo && g.logo !== broken ? (
+    <h1 className="gd-logo">
+      <img src={media(g.logo)} alt={g.name} onError={() => setBroken(g.logo)} />
+    </h1>
+  ) : (
+    <h1>{g.name}</h1>
+  );
+}
+
+function Rating({ value, onRate }: { value: number | null; onRate: (rating: number | null) => void }) {
+  const [hover, setHover] = useState(0);
+  const lit = hover || value || 0;
+  return (
+    <div className="gd-rating" role="group" aria-label="Sua nota" onPointerLeave={() => setHover(0)}>
+      {[1, 2, 3, 4, 5].map((n) => (
+        <button
+          type="button"
+          key={n}
+          aria-label={n === 1 ? "1 estrela" : `${n} estrelas`}
+          aria-pressed={value === n}
+          className={n <= lit ? "gd-on" : ""}
+          onPointerEnter={() => setHover(n)}
+          onClick={() => {
+            if (value === n) setHover(0);
+            onRate(value === n ? null : n);
+          }}
+        >
+          <Star size={19} weight={n <= lit ? "fill" : "regular"} />
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function Numbers({ game: g }: { game: Game }) {
+  const known = playTime(g) !== "";
+  const short = g.minutes > 0 && g.minutes < 60;
+  const time = short ? g.minutes : Math.floor(g.minutes / 60);
+  const unit = short
+    ? time === 1
+      ? "minuto jogado"
+      : "minutos jogados"
+    : time === 1
+      ? "hora jogada"
+      : "horas jogadas";
+  return (
+    <div className="gd-nums">
+      {known && (
+        <p>
+          <b>{time.toLocaleString("pt-BR")}</b>
+          <span>{unit}</span>
+        </p>
+      )}
+      {g.total > 0 && (
+        <p>
+          <b>
+            {g.unlocked}
+            <small>/{g.total}</small>
+          </b>
+          <span>conquistas</span>
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** Jogo de loja já vem identificado. */
+const STORE = ["steam", "steam_family", "epic", "gog"];
+
+/** O diálogo "É este jogo?" para um jogo sem loja que já está na Biblioteca. */
+function Identify({ game: g, onClose }: { game: Game; onClose: () => void }) {
+  const client = useQueryClient();
+  const navigate = useNavigate();
+  const swap = !!g.steamAppid;
+  const save = useMutation({
+    // nome escrito pela pessoa fica; só o provisório ("Jogo 123") recebe o da Steam
+    mutationFn: (m: SteamMatch) =>
+      setGameAppid(g.id, m.appid, /^Jogo \d+$/.test(g.name) ? m.name : undefined),
+    onSuccess: ({ gameId }) => {
+      onClose();
+      // o jogo pode ter sido juntado com outro
+      if (gameId !== g.id) {
+        navigate("/jogo/" + gameId, { replace: true });
+        client.removeQueries({ queryKey: ["game", g.id] });
+      }
+      void client.invalidateQueries();
+    },
+  });
+  return (
+    <SkyDialog labelledBy="gd-identify" busy={save.isPending} onClose={onClose}>
+      <IdentifyGame
+        titleId="gd-identify"
+        subject={{ gameId: g.id }}
+        folderName={g.folder ? baseName(g.folder) : g.name}
+        folderPath={g.folder ?? undefined}
+        context="game"
+        choose={swap}
+        note={swap ? "As conquistas que você já ganhou são mantidas." : undefined}
+        busy={save.isPending}
+        error={save.error ? String(save.error) : undefined}
+        onEdit={save.reset}
+        onConfirm={save.mutate}
+      />
+    </SkyDialog>
+  );
+}
+
+/** A pergunta logo abaixo do topo, para o jogo que o Orbit não reconheceu. */
+function Ask({ game: g, onIdentify }: { game: Game; onIdentify: () => void }) {
+  const client = useQueryClient();
+  const [hidden, setHidden] = useState(false);
+  const dismiss = useMutation({
+    mutationFn: () => dismissIdentify(g.id),
+    onSuccess: () => void client.invalidateQueries(),
+    onError: () => setHidden(false),
+  });
+  // some na hora; com erro, volta
+  if (hidden) return null;
+  return (
+    <div className="gd-wrap">
+      <section className="gd-ask" aria-labelledby="gd-ask">
+        <div>
+          <h2 id="gd-ask">Qual é este jogo?</h2>
+          <p>O Orbit precisa saber para mostrar as conquistas.</p>
+          {dismiss.error && <p role="alert">{String(dismiss.error)}</p>}
+        </div>
+        <div className="gd-ask-actions">
+          <Button variant="accent" onClick={onIdentify}>
+            Identificar
+          </Button>
+          <button type="button" className="ig-link" onClick={() => {
+              // a faixa some: o foco não pode ir para o nada
+              document.querySelector<HTMLElement>(".gd-menu button")?.focus();
+              setHidden(true);
+              dismiss.mutate();
+            }}
+          >
+            Não perguntar mais
+          </button>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function GameMenu({
+  game: g,
+  patch,
+  onError,
+  onIdentify,
+}: {
+  game: Game;
+  patch: (patch: GamePatch) => void;
+  onError: (error: string) => void;
+  onIdentify: () => void;
+}) {
+  const client = useQueryClient();
+  const [isOpen, setOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [draftName, setDraftName] = useState("");
-  const [actionError, setActionError] = useState("");
-  const menuRef = useRef<HTMLDivElement>(null);
+  const wrap = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  // jogo retrô vem do RetroAchievements: não há o que identificar nem executável
+  const retro = g.sources.includes("retro");
 
-  const { data: g, error, refetch } = useQuery({
-    queryKey: ["game", id],
-    queryFn: () => getGame(id),
-    enabled: Number.isFinite(id),
+  const splitMut = useMutation({
+    mutationFn: (sourceId: number) => splitSource(sourceId),
+    onSuccess: () => {
+      onError("");
+      void client.invalidateQueries();
+    },
+    onError: (e) => onError(String(e)),
   });
 
   useEffect(() => {
-    if (!menuOpen) return;
+    if (!isOpen) return;
+    const close = () => {
+      setOpen(false);
+      setRenaming(false);
+    };
     function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") {
-        setMenuOpen(false);
-        setRenaming(false);
-      }
+      if (e.key !== "Escape") return;
+      close();
+      button.current?.focus();
     }
     function onClick(e: MouseEvent) {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        setMenuOpen(false);
-        setRenaming(false);
-      }
+      if (wrap.current && !wrap.current.contains(e.target as Node)) close();
     }
     window.addEventListener("keydown", onKey);
     window.addEventListener("mousedown", onClick);
@@ -123,134 +276,52 @@ export function GameDetail() {
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("mousedown", onClick);
     };
-  }, [menuOpen]);
-
-  const refresh = () => client.invalidateQueries();
-
-  const patchMut = useMutation({
-    mutationFn: (patch: GamePatch) => updateGame(id, patch),
-    onSuccess: () => {
-      setActionError("");
-      void refresh();
-    },
-    onError: (e) => setActionError(String(e)),
-  });
-
-  const splitMut = useMutation({
-    mutationFn: (sourceId: number) => splitSource(sourceId),
-    onSuccess: () => {
-      setActionError("");
-      void refresh();
-    },
-    onError: (e) => setActionError(String(e)),
-  });
-
-  const visible = useMemo(() => {
-    if (!g) return [];
-    const q = achQuery.trim().toLowerCase();
-    const filtered = g.achievements.filter((a) => {
-      const okTab =
-        tab === "unlocked"
-          ? a.unlockedAt !== null
-          : tab === "locked"
-            ? a.unlockedAt === null
-            : true;
-      if (!okTab) return false;
-      if (!q) return true;
-      return (
-        a.name.toLowerCase().includes(q) ||
-        a.description.toLowerCase().includes(q)
-      );
-    });
-    return sortAchievements(filtered, sort);
-  }, [g, tab, sort, achQuery]);
-
-  if (error) {
-    return (
-      <main className="empty-page">
-        <p role="alert">{String(error)}</p>
-        <button className="btn soft" onClick={() => refetch()}>
-          Tentar de novo
-        </button>
-      </main>
-    );
-  }
-  if (!g) return <main className="empty-page">Carregando jogo…</main>;
-
-  const pct = g.total > 0 ? Math.round((g.unlocked / g.total) * 100) : 0;
+  }, [isOpen]);
 
   async function changeCover() {
-    setActionError("");
+    onError("");
     try {
-      const cover = await pickImage("cover", g!.id);
-      if (cover) patchMut.mutate({ cover });
+      const cover = await pickImage("cover", g.id);
+      if (cover) patch({ cover });
     } catch (e) {
-      setActionError(String(e));
+      onError(String(e));
     }
   }
 
   async function changeExe() {
-    setActionError("");
+    onError("");
     try {
       const file = await open({
         multiple: false,
         filters: [{ name: "Executável", extensions: ["exe"] }],
       });
-      if (typeof file === "string" && file) {
-        patchMut.mutate({ exePath: file });
-      }
+      if (typeof file === "string" && file) patch({ exePath: file });
     } catch (e) {
-      setActionError(String(e));
+      onError(String(e));
     }
   }
 
-  const menu = (
-    <div className="gmenu-wrap" ref={menuRef}>
-      <button
-        type="button"
-        className="btn glass icon-only"
+  return (
+    <div className="gmenu-wrap gd-menu" ref={wrap}>
+      <Button
+        ref={button}
+        variant="glass"
+        iconOnly
         aria-label="Opções do jogo"
-        aria-expanded={menuOpen}
+        aria-expanded={isOpen}
         onClick={() => {
-          setMenuOpen((v) => !v);
+          setOpen((v) => !v);
           setRenaming(false);
         }}
       >
         <DotsThree size={22} weight="bold" />
-      </button>
-      {menuOpen && (
-        <div className="gmenu" role="menu">
-          <button
-            type="button"
-            className="gmenu-item"
-            onClick={() => patchMut.mutate({ finished: !g.finished })}
-          >
+      </Button>
+      {isOpen && (
+        <div className="gmenu" role="group" aria-label="Opções do jogo">
+          <button type="button" className="gmenu-item" onClick={() => patch({ finished: !g.finished })}>
             <Check weight={g.finished ? "bold" : "regular"} />
             {g.finished ? "Desmarcar finalizado" : "Marcar como finalizado"}
           </button>
-
-          <div className="gmenu-row">
-            <span>Nota</span>
-            <div className="gmenu-pills">
-              {[1, 2, 3, 4, 5].map((n) => (
-                <button
-                  key={n}
-                  type="button"
-                  aria-label={n === 1 ? "1 estrela" : `${n} estrelas`}
-                  aria-pressed={g.rating === n}
-                  className={"star-btn" + (g.rating && n <= g.rating ? " on" : "")}
-                  onClick={() =>
-                    patchMut.mutate({ rating: g.rating === n ? null : n })
-                  }
-                >
-                  <Star
-                    size={16}
-                    weight={g.rating && n <= g.rating ? "fill" : "regular"}
-                  />
-                </button>
-              ))}
-            </div>
-          </div>
 
           <div className="gmenu-row">
             <span>Favorito</span>
@@ -261,14 +332,8 @@ export function GameDetail() {
                   type="button"
                   aria-label={`Favorito ${rank}`}
                   aria-pressed={g.favoriteRank === rank}
-                  className={
-                    "rank-btn" + (g.favoriteRank === rank ? " on" : "")
-                  }
-                  onClick={() =>
-                    patchMut.mutate({
-                      favoriteRank: g.favoriteRank === rank ? null : rank,
-                    })
-                  }
+                  className={"rank-btn" + (g.favoriteRank === rank ? " on" : "")}
+                  onClick={() => patch({ favoriteRank: g.favoriteRank === rank ? null : rank })}
                 >
                   {rank}
                 </button>
@@ -278,14 +343,31 @@ export function GameDetail() {
 
           <div className="gmenu-sep" />
 
+          {!retro && !g.sourceList.some((s) => STORE.includes(s.kind)) && (
+            <button
+              type="button"
+              className="gmenu-item"
+              onClick={() => {
+                setOpen(false);
+                // o diálogo devolve o foco para quem o abriu
+                button.current?.focus();
+                onIdentify();
+              }}
+            >
+              <MagnifyingGlass />
+              {g.steamAppid ? "Trocar jogo da Steam" : "Identificar jogo"}
+            </button>
+          )}
           <button type="button" className="gmenu-item" onClick={changeCover}>
             <ImageSquare />
             Trocar capa
           </button>
-          <button type="button" className="gmenu-item" onClick={changeExe}>
-            <FileCode />
-            Trocar executável
-          </button>
+          {!retro && (
+            <button type="button" className="gmenu-item" onClick={changeExe}>
+              <FileCode />
+              Trocar executável
+            </button>
+          )}
 
           {renaming ? (
             <form
@@ -293,9 +375,7 @@ export function GameDetail() {
               onSubmit={(e) => {
                 e.preventDefault();
                 const next = draftName.trim();
-                if (next && next !== g.name) {
-                  patchMut.mutate({ name: next });
-                }
+                if (next && next !== g.name) patch({ name: next });
                 setRenaming(false);
               }}
             >
@@ -305,9 +385,9 @@ export function GameDetail() {
                 value={draftName}
                 onChange={(e) => setDraftName(e.target.value)}
               />
-              <button type="submit" className="btn acc sm">
+              <Button type="submit" variant="accent" size="sm">
                 Salvar
-              </button>
+              </Button>
             </form>
           ) : (
             <button
@@ -323,11 +403,7 @@ export function GameDetail() {
             </button>
           )}
 
-          <button
-            type="button"
-            className="gmenu-item"
-            onClick={() => patchMut.mutate({ hidden: !g.hidden })}
-          >
+          <button type="button" className="gmenu-item" onClick={() => patch({ hidden: !g.hidden })}>
             {g.hidden ? <Eye /> : <EyeSlash />}
             {g.hidden ? "Mostrar na biblioteca" : "Esconder"}
           </button>
@@ -342,15 +418,10 @@ export function GameDetail() {
                     <SourceIcon kind={src.kind} />
                     {sourceLabel(src.kind)}
                   </span>
-                  <button
-                    type="button"
-                    className="btn soft sm"
-                    disabled={splitMut.isPending}
-                    onClick={() => splitMut.mutate(src.id)}
-                  >
+                  <Button size="sm" disabled={splitMut.isPending} onClick={() => splitMut.mutate(src.id)}>
                     <SplitHorizontal size={14} />
                     Separar
-                  </button>
+                  </Button>
                 </div>
               ))}
             </>
@@ -359,224 +430,220 @@ export function GameDetail() {
       )}
     </div>
   );
+}
+
+function About({ game: g }: { game: Game }) {
+  const { data: settings } = useQuery({ queryKey: ["settings"], queryFn: getSettings });
+  const [error, setError] = useState("");
+  const run = (task: Promise<unknown>) => {
+    setError("");
+    task.catch((e) => setError(String(e)));
+  };
+  const dated = g.achievements
+    .flatMap((a) => (a.unlockedAt ? [a.unlockedAt] : []))
+    .sort((a, b) => a - b);
+  // a mesma conta do marco da Subida: só o que foi ganho e tem porcentagem
+  const rarest = g.achievements
+    .filter((a) => a.unlockedAt !== null && a.globalPct)
+    .sort((a, b) => a.globalPct! - b.globalPct!)[0];
+  const session = g.lastSession;
+
+  const facts: [string, ReactNode][] = [];
+  if (g.platform) facts.push(["Console", g.platform]);
+  if (g.lastPlayed) facts.push(["Última vez jogado", capitalize(relativeDay(g.lastPlayed))]);
+  if (session)
+    facts.push([
+      "Última sessão",
+      `${formatHours(session.minutes)}, ${
+        session.unlocks === 0
+          ? "nenhuma conquista"
+          : session.unlocks === 1
+            ? "1 conquista"
+            : `${session.unlocks} conquistas`
+      }`,
+    ]);
+  if (g.firstPlayed) facts.push(["Primeira vez jogado", formatLongDate(g.firstPlayed)]);
+  if (dated.length) {
+    facts.push(["Primeira conquista", formatLongDate(dated[0])]);
+    facts.push(["Última conquista", formatLongDate(dated[dated.length - 1])]);
+  }
+  if (rarest)
+    facts.push([
+      "Mais rara",
+      <>
+        {rarest.name} <em>{formatPct(rarest.globalPct!)}</em>
+      </>,
+    ]);
+  // duas origens sem loja têm o mesmo nome: uma linha basta
+  const origins = g.sources.filter(
+    (kind, i) => g.sources.findIndex((k) => sourceLabel(k) === sourceLabel(kind)) === i,
+  );
+  if (g.sources.length)
+    facts.push([
+      "Origem",
+      <span className="gd-inline">
+        {origins.map((kind) => (
+          <span key={kind} className="gd-inline">
+            <SourceIcon kind={kind} size={17} />
+            {sourceLabel(kind)}
+          </span>
+        ))}
+      </span>,
+    ]);
+  // a própria pessoa não compartilha o jogo consigo mesma
+  const others = g.sharedBy?.filter((o) => o.steamId !== settings?.steamId) ?? [];
+  if (others.length)
+    facts.push([
+      others.length === g.sharedBy?.length ? "Compartilhado por" : "Também têm",
+      <SharedByAvatars owners={others} />,
+    ]);
+  if (g.folder) facts.push(["Pasta", <span className="gd-path" title={g.folder}>{shortPath(g.folder)}</span>]);
+  if (g.finished) facts.push(["Situação", "Finalizado"]);
+  if (g.favoriteRank !== null)
+    facts.push([
+      "Favorito",
+      <span className="gd-inline">
+        <CrownSimple weight="fill" size={17} />
+        {g.favoriteRank}º da sua lista
+      </span>,
+    ]);
+  const steam = g.steamAppid;
+  const retro = g.sourceList.find((s) => s.kind === "retro");
+
+  return (
+    <section className="gd-about">
+      <h2>Sobre</h2>
+      <dl>
+        {facts.map(([term, value]) => (
+          <div key={term}>
+            <dt>{term}</dt>
+            <dd>{value}</dd>
+          </div>
+        ))}
+      </dl>
+      {(g.folder || steam || retro) && (
+        <div className="gd-links">
+          {g.folder && (
+            <button type="button" onClick={() => run(openGameFolder(g.id))}>
+              <FolderOpen size={17} />
+              Abrir pasta
+            </button>
+          )}
+          {retro && (
+            <button type="button" onClick={() => run(openRetroPage(Number(retro.storeId)))}>
+              <ArrowSquareOut size={17} />
+              Página no RetroAchievements
+            </button>
+          )}
+          {steam && (
+            <>
+              <button
+                type="button"
+                onClick={() => run(openUrl(`https://store.steampowered.com/app/${steam}`))}
+              >
+                <ArrowSquareOut size={17} />
+                Página na Steam
+              </button>
+              <button
+                type="button"
+                onClick={() => run(openUrl(`https://steamcommunity.com/app/${steam}/guides/`))}
+              >
+                <ArrowSquareOut size={17} />
+                Guias
+              </button>
+            </>
+          )}
+        </div>
+      )}
+      {error && <p role="alert">{error}</p>}
+    </section>
+  );
+}
+
+function GamePage({ game: g }: { game: Game }) {
+  const client = useQueryClient();
+  const [filters, setFilters] = useState(NO_FILTERS);
+  const [flash, setFlash] = useState<DayFlash | null>(null);
+  const [actionError, setActionError] = useState("");
+  const [identifying, setIdentifying] = useState(false);
+  const identify = () => setIdentifying(true);
+  const { install, available, play } = useGamePlay(g);
+  const patchMut = useMutation({
+    mutationFn: (patch: GamePatch) => updateGame(g.id, patch),
+    onSuccess: () => {
+      setActionError("");
+      void client.invalidateQueries();
+    },
+    onError: (e) => setActionError(String(e)),
+  });
+  const climbs = !g.epicNotice && g.achievements.length > 0;
 
   return (
     <main id="jogo">
-      <Banner game={g} key={g.id} detail extra={menu} />
-      <section className="wrap" style={{ paddingTop: 24 }}>
-        {actionError && <p role="alert">{actionError}</p>}
-        <div className="side2">
-          <div>
-            {g.epicNotice ? (
-              <div className="card notice">
-                Conquistas da Epic ainda não são lidas
-              </div>
-            ) : (
-              <>
-                <div className="achievement-heading">
-                  <h2><Trophy size={23} weight="duotone" />Conquistas</h2>
-                  {g.total > 0 && <span>{pct}% completo</span>}
-                </div>
-                {g.total > 0 && (
-                  <div className="prog">
-                    <div className="bar" role="progressbar" aria-label="Conquistas desbloqueadas"
-                      aria-valuenow={g.unlocked} aria-valuemin={0} aria-valuemax={g.total}>
-                      <b style={{ width: pct + "%" }} />
-                    </div>
-                  </div>
-                )}
-                <div className="toolbar ach-toolbar" style={{ marginTop: 0 }}>
-                  <Tabs options={filterOptions} value={tab} onChange={setTab} />
-                  <label className="ach-search">
-                    <MagnifyingGlass size={16} aria-hidden="true" />
-                    <input
-                      type="search"
-                      aria-label="Buscar conquistas"
-                      placeholder="Buscar conquista…"
-                      value={achQuery}
-                      onChange={(e) => setAchQuery(e.target.value)}
-                    />
-                  </label>
-                  <button
-                    type="button"
-                    className={"pill spoiler-toggle" + (hideSpoilers ? " on" : "")}
-                    aria-pressed={hideSpoilers}
-                    title="Ocultar descrições de conquistas bloqueadas"
-                    onClick={() => {
-                      const next = !hideSpoilers;
-                      setHideSpoilers(next);
-                      localStorage.setItem(
-                        "orbit.achievements.hideSpoilers",
-                        next ? "1" : "0",
-                      );
-                    }}
-                  >
-                    {hideSpoilers ? <EyeSlash size={16} /> : <Eye size={16} />}
-                    Anti-spoiler
-                  </button>
-                  <CustomSelect
-                    ariaLabel="Ordenar conquistas"
-                    value={sort}
-                    prefixIcon={<SortDescending size={16} aria-hidden="true" />}
-                    options={[
-                      { value: "recent", label: "Mais recentes primeiro" },
-                      { value: "rarity", label: "Mais raras primeiro" },
-                      { value: "name", label: "Nome" },
-                    ]}
-                    onChange={(v) => setSort(v)}
-                  />
-                </div>
-                {visible.length ? (
-                  <div id="gameAch">
-                    {visible.map((a) => (
-                      <AchievementRow
-                        key={a.id}
-                        ach={a}
-                        showGame={false}
-                        hideLockedDescription={hideSpoilers}
-                      />
-                    ))}
-                  </div>
-                ) : (
-                  <p className="empty-list">
-                    {g.achievements.length
-                      ? "Nenhuma conquista nesta aba."
-                      : "Nenhuma conquista encontrada."}
-                  </p>
-                )}
-              </>
-            )}
+      <section className={"gd-top" + (climbs ? "" : " gd-flat")}>
+        <Art game={g} />
+        <div className="gd-wrap gd-head">
+          <div className="gd-id">
+            <Title game={g} />
+            <div className="gd-actions">
+              {available && (
+                <Button variant="accent" disabled={play.isPending} onClick={() => play.mutate()}>
+                  {install ? <DownloadSimple size={17} /> : <Play weight="fill" size={17} />}
+                  {install ? "Instalar" : "Jogar"}
+                </Button>
+              )}
+              <GameMenu
+                game={g}
+                patch={patchMut.mutate}
+                onError={setActionError}
+                onIdentify={identify}
+              />
+              <Rating value={g.rating} onRate={(rating) => patchMut.mutate({ rating })} />
+            </div>
+            {play.error && <p role="alert">{String(play.error)}</p>}
+            {actionError && <p role="alert">{actionError}</p>}
           </div>
-
-          <aside className="card facts">
-            <h3>Sobre</h3>
-            <div>
-              <span>Origem</span>
-              <b className="fact-sources">
-                {g.sources.map((kind) => (
-                  <span key={kind} className="fact-src">
-                    <SourceIcon kind={kind} />
-                    {sourceLabel(kind)}
-                  </span>
-                ))}
-              </b>
-            </div>
-            {g.sharedBy && g.sharedBy.length > 0 && (
-              <div>
-                <span>Compartilhado por</span>
-                <b className="fact-shared">
-                  <SharedByAvatars owners={g.sharedBy} />
-                </b>
-              </div>
-            )}
-            <div>
-              <span>Última vez</span>
-              <b>{g.lastPlayed ? relativeDay(g.lastPlayed) : "Nunca jogado"}</b>
-            </div>
-            {g.lastSession && (
-              <div>
-                <span>Última sessão</span>
-                <b>
-                  {formatHours(g.lastSession.minutes)} ·{" "}
-                  {g.lastSession.unlocks === 0
-                    ? "nenhuma conquista"
-                    : g.lastSession.unlocks === 1
-                      ? "1 conquista"
-                      : `${g.lastSession.unlocks} conquistas`}
-                </b>
-              </div>
-            )}
-            <div>
-              <span>Primeira vez</span>
-              <b>
-                {g.firstPlayed
-                  ? formatShortDate(g.firstPlayed)
-                  : "Não registrada"}
-              </b>
-            </div>
-            <div>
-              <span>Conquista mais rara</span>
-              <b>
-                {g.rarest
-                  ? g.rarest.globalPct !== null
-                    ? `${g.rarest.name} (${formatPct(g.rarest.globalPct)})`
-                    : g.rarest.name
-                  : "Nenhuma"}
-              </b>
-            </div>
-            <div>
-              <span>Pasta</span>
-              <b className="fact-path" title={g.folder ?? undefined}>
-                {g.folder ? shortPath(g.folder) : "Não definida"}
-              </b>
-            </div>
-            {g.finished && (
-              <div>
-                <span>Status</span>
-                <b>Finalizado</b>
-              </div>
-            )}
-            {g.rating !== null && (
-              <div>
-                <span>Nota</span>
-                <b className="stars" aria-label={`${g.rating} de 5 estrelas`}>
-                  {"★".repeat(g.rating)}
-                </b>
-              </div>
-            )}
-            {g.favoriteRank !== null && (
-              <div>
-                <span>Favorito</span>
-                <b>#{g.favoriteRank}</b>
-              </div>
-            )}
-            {(g.folder || g.steamAppid) && (
-              <div className="fact-shortcuts">
-                {g.folder && (
-                  <button
-                    type="button"
-                    className="btn soft sm"
-                    onClick={() => {
-                      openGameFolder(g.id).catch((e) => setActionError(String(e)));
-                    }}
-                  >
-                    <FolderOpen size={15} />
-                    Abrir pasta
-                  </button>
-                )}
-                {g.steamAppid && (
-                  <>
-                    <button
-                      type="button"
-                      className="btn soft sm"
-                      onClick={() => {
-                        void openUrl(
-                          `https://store.steampowered.com/app/${g.steamAppid}`,
-                        ).catch((e) => setActionError(String(e)));
-                      }}
-                    >
-                      <ArrowSquareOut size={15} />
-                      Página na Steam
-                    </button>
-                    <button
-                      type="button"
-                      className="btn soft sm"
-                      onClick={() => {
-                        void openUrl(
-                          `https://steamcommunity.com/app/${g.steamAppid}/guides/`,
-                        ).catch((e) => setActionError(String(e)));
-                      }}
-                    >
-                      <ArrowSquareOut size={15} />
-                      Guias
-                    </button>
-                  </>
-                )}
-              </div>
-            )}
-          </aside>
+          <Numbers game={g} />
         </div>
+        {climbs && (
+          <div className="gd-wrap">
+            <GameClimb
+              achievements={g.achievements}
+              onDay={(day, focus) => {
+                setFilters(NO_FILTERS);
+                setFlash((last) => ({ day, focus, seq: (last?.seq ?? 0) + 1 }));
+              }}
+            />
+          </div>
+        )}
       </section>
+      {g.needsIdentify && <Ask game={g} onIdentify={identify} />}
+      {identifying && <Identify game={g} onClose={() => setIdentifying(false)} />}
+      <div className="gd-wrap gd-page">
+        <GameAchievements game={g} filters={filters} onFilters={setFilters} flash={flash} />
+        <About game={g} />
+      </div>
     </main>
   );
+}
+
+export function GameDetail() {
+  const id = Number(useParams().id);
+  const { data: g, error, refetch } = useQuery({
+    queryKey: ["game", id],
+    queryFn: () => getGame(id),
+    enabled: Number.isFinite(id),
+  });
+
+  if (error) {
+    return (
+      <main className="empty-page">
+        <p role="alert">{String(error)}</p>
+        <Button onClick={() => refetch()}>Tentar de novo</Button>
+      </main>
+    );
+  }
+  if (!g) return <main className="empty-page">Carregando jogo…</main>;
+  // a chave reinicia filtros, menu, gráfico e erros ao trocar de jogo
+  return <GamePage key={g.id} game={g} />;
 }

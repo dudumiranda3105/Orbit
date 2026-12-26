@@ -1,0 +1,193 @@
+.adg-preview {
+  text-align: center;
+}
+.adg-preview > b {
+  display: block;
+  margin-top: 18px;
+  font: 600 23px var(--head), sans-serif;
+  overflow-wrap: anywhere;
+}
+.adg-cover,
+.adg-empty {
+  width: 300px;
+  max-width: 100%;
+  aspect-ratio: 2 / 3;
+  border-radius: 22px;
+  object-fit: cover;
+}
+.adg-empty {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 24px;
+  background: color-mix(in srgb, var(--surface) 80%, transparent);
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--mute);
+  font-size: 14.5px;
+}
+.adg-orbits {
+  width: 180px;
+  max-width: 100%;
+}
+.adg-orbits ellipse {
+  fill: none;
+  stroke: color-mix(in srgb, var(--accent-text) 55%, transparent);
+  stroke-width: 1.5;
+}
+.adg-orbits path {
+  fill: var(--accent-text);
+}
+.adg-orbits circle {
+  fill: var(--ink);
+}
+
+.adg-intro {
+  margin: 10px 0 0;
+  color: var(--mute);
+  font-size: 15px;
+  line-height: 1.5;
+}
+.adg-known {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  margin-top: 12px;
+  font-size: 14.5px;
+  overflow-wrap: anywhere;
+}
+/* no fim da fileira, depois do "Trocar" */
+.adg-adjust {
+  order: 1;
+}
+.adg-steps {
+  display: grid;
+  gap: 19px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.adg-steps li {
+  position: relative;
+  display: grid;
+  justify-items: start;
+  gap: 9px;
+  min-width: 0;
+  padding-left: 34px;
+}
+/* cada passo é uma estrela, ligada à seguinte */
+.adg-steps li > i {
+  position: absolute;
+  left: 1px;
+  top: 3px;
+  width: 15px;
+  height: 15px;
+  background: var(--accent-text);
+  clip-path: polygon(50% 0, 58% 42%, 100% 50%, 58% 58%, 50% 100%, 42% 58%, 0 50%, 42% 42%);
+}
+.adg-steps li:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  left: 8px;
+  top: 24px;
+  bottom: -19px;
+  width: 1.5px;
+  background: color-mix(in srgb, var(--accent-text) 50%, transparent);
+}
+.adg-steps h3 {
+  margin: 0;
+  font: 600 16px/1.35 var(--head), sans-serif;
+}
+.adg-steps p {
+  margin: 0;
+  color: var(--mute);
+  font-size: 14.5px;
+}
+.adg-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+}
+.sky .adg-row .sky-input {
+  flex: 1;
+}
+.adg-row .adg-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14.5px;
+  color: var(--mute);
+}
+.adg-steps p.adg-path {
+  overflow-wrap: anywhere;
+}
+.adg-covers {
+  display: grid;
+  grid-auto-rows: max-content;
+  grid-template-columns: repeat(5, minmax(0, 76px));
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  max-height: 250px;
+  overflow: hidden auto;
+  padding: 7px;
+}
+.adg-covers button {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 4px;
+  aspect-ratio: 2 / 3;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  background: var(--surface2);
+  color: var(--mute);
+  font-size: 12.5px;
+  overflow: hidden;
+  cursor: pointer;
+}
+.adg-covers img {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  object-fit: cover;
+}
+.adg-covers button:not(.adg-upload) {
+  display: block;
+}
+.adg-covers [aria-pressed="true"] {
+  box-shadow:
+    0 0 0 3px var(--bg),
+    0 0 0 5px var(--accent-text);
+}
+.adg-found {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14.5px;
+}
+.adg-found svg {
+  flex: none;
+  color: var(--accent-text);
+}
+
+@media (max-width: 1080px) {
+  .adg-cover,
+  .adg-empty {
+    width: 240px;
+  }
+}
+@media (max-height: 760px) {
+  .adg-cover,
+  .adg-empty {
+    width: 220px;
+  }
+}

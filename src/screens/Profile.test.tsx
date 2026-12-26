@@ -8,34 +8,41 @@ import {
   within,
 } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { it, expect, vi, afterEach } from "vitest";
+import { it, expect, vi, afterEach, beforeEach } from "vitest";
 import { QueryClientProvider, QueryClient } from "@tanstack/react-query";
 import { invoke } from "@tauri-apps/api/core";
 import { Profile } from "./Profile";
 import type {
   AchievementView,
+  AchievementsOverview,
   GameCard,
   GameDetail,
+  OverviewGame,
   ProfileView,
-  SessionView,
-  StatsView,
 } from "../lib/api";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
   convertFileSrc: (p: string) => p,
 }));
+vi.mock("../components/ProfileStats", () => ({
+  ProfileStats: () => <p>painel de estatísticas</p>,
+}));
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(2026, 11, 16, 22));
+});
 
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  vi.useRealTimers();
 });
 
-const game = (
-  id: number,
-  name: string,
-  over: Partial<GameCard> = {},
-): GameCard => ({
+const at = (day: number, hour = 12) => new Date(2026, 11, day, hour).getTime() / 1000;
+
+const game = (id: number, name: string, over: Partial<GameCard> = {}): GameCard => ({
   id,
   name,
   cover: null,
@@ -46,15 +53,11 @@ const game = (
   unlocked: 26,
   total: 44,
   complete: false,
-  lastPlayed: new Date(2026, 11, 15, 12).getTime() / 1000,
+  lastPlayed: at(15),
   ...over,
 });
 
-const ach = (
-  id: number,
-  name: string,
-  over: Partial<AchievementView> = {},
-): AchievementView => ({
+const ach = (id: number, name: string, over: Partial<AchievementView> = {}): AchievementView => ({
   id,
   gameId: 1,
   gameName: "Satisfactory",
@@ -64,128 +67,86 @@ const ach = (
   icon: null,
   iconGray: null,
   globalPct: 2.4,
-  unlockedAt: new Date(2026, 11, 16, 12).getTime() / 1000,
+  unlockedAt: at(16),
   origin: "steam",
+  ...over,
+});
+
+const overviewGame = (id: number, name: string, over: Partial<OverviewGame> = {}): OverviewGame => ({
+  id,
+  name,
+  steamAppid: null,
+  cover: null,
+  hero: `https://example.com/hero-${id}.jpg`,
+  total: 10,
+  unlocked: 3,
+  closedAt: null,
   ...over,
 });
 
 interface SetupOptions {
   profileOver?: Partial<ProfileView>;
-  sessions?: SessionView[];
   gamesList?: GameCard[];
   timelineList?: AchievementView[];
-  gameDetail?: Partial<GameDetail> | null;
+  overview?: Partial<AchievementsOverview>;
+  launchError?: string;
+  /** Resposta própria para um comando (rejeição ou promessa que não termina). */
+  fail?: Record<string, () => Promise<unknown>>;
 }
 
 function setup(opts: SetupOptions = {}) {
-  const {
-    profileOver = {},
-    sessions = [],
-    gamesList,
-    timelineList,
-    gameDetail,
-  } = opts;
-
   const profile: ProfileView = {
     name: "iSoft",
     avatar: null,
     banner: null,
-    bio: "Sou o iSoft, gamer de PC.",
+    bio: "Sou o iSoft,\ngamer de PC.",
     accounts: ["steam", "steam_family", "gog", "folder"],
     accountNames: { steam: "Jogador 7" },
-    counts: {
-      games: 50,
-      finished: 23,
-      complete: 0,
-      achievements: 3412,
-      minutes: 112440,
-    },
+    counts: { games: 50, finished: 23, complete: 19, achievements: 3412, minutes: 112440 },
     favorites: [game(1, "BioShock Infinite"), game(2, "Dark Souls")],
     recent: [{ ...game(3, "Hollow Knight", { unlocked: 12, total: 63 }), rating: 5 }],
-    trophies: [ach(1, "Do you need that?")],
-    playingNow: game(10, "Satisfactory", {
-      minutes: 13800,
-      unlocked: 26,
-      total: 44,
-    }),
+    trophies: [],
+    playingNow: game(10, "Satisfactory"),
     year: { games: 31, finished: 0, minutes: 48720 },
     highlights: {
       topSource: "steam",
       avgMinutesPerGame: 2220,
       completePct: 54,
       completeCount: 27,
-      rarest: ach(1, "Do you need that?", { globalPct: 2.4 }),
+      rarest: null,
     },
     setup: [{ icon: "cpu", name: "AMD Ryzen 5 5600", kind: "Processador" }],
-    activity90: [{ date: "2026-12-16", minutes: 90, unlocks: 2, level: 2 }],
-    ...profileOver,
-  };
-
-  const stats: StatsView = {
-    minutes: 112440,
-    games: 50,
-    achievements: 3412,
-    complete: 27,
-    avgCompletion: 71,
-    activityYear: [{ date: "2026-12-16", minutes: 90, unlocks: 2, level: 2 }],
-    mostPlayed: [{ game: game(10, "Satisfactory"), minutes: 13800 }],
-    rarest: [ach(1, "Do you need that?", { globalPct: 2.4 })],
-    bySource: [
-      { origin: "steam", count: 2611 },
-      { origin: "gog", count: 412 },
+    activity90: [
+      { date: "2026-12-15", minutes: 0, unlocks: 0, level: 0 },
+      { date: "2026-12-16", minutes: 90, unlocks: 2, level: 2 },
     ],
+    ...opts.profileOver,
   };
-
-  const timeline: AchievementView[] = timelineList ?? [
-    ach(1, "Do you need that?", {
-      unlockedAt: new Date(2026, 11, 16, 18).getTime() / 1000,
-    }),
+  const timeline = opts.timelineList ?? [ach(1, "Do you need that?", { unlockedAt: at(16, 18) })];
+  const allGames = opts.gamesList ?? [
+    game(1, "BioShock Infinite"),
+    game(2, "Dark Souls"),
+    game(3, "Hollow Knight"),
   ];
-
-  const allGames = gamesList ?? [
-    game(1, "BioShock Infinite", { unlocked: 40, total: 80 }),
-    game(2, "Dark Souls", { unlocked: 18, total: 41 }),
-    game(3, "Hollow Knight", { unlocked: 12, total: 63 }),
-  ];
+  const overview: AchievementsOverview = { games: [], near: [], play: [], ...opts.overview };
 
   vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+    if (opts.fail?.[cmd]) return opts.fail[cmd]();
     if (cmd === "get_profile") return profile;
-    if (cmd === "get_stats") return stats;
     if (cmd === "list_games") return allGames;
     if (cmd === "unlock_timeline") return timeline;
-    if (cmd === "recent_sessions") return sessions;
+    if (cmd === "achievements_overview") return overview;
     if (cmd === "get_game") {
-      if (gameDetail === null) return null;
-      const id = (args as { id: number })?.id ?? 10;
-      const base =
-        allGames.find((g) => g.id === id) ??
-        profile.playingNow ??
-        game(id, "Satisfactory");
-      return {
-        ...base,
-        hero: "https://example.com/hero.jpg",
-        logo: null,
-        finished: false,
-        rating: null,
-        favoriteRank: null,
-        firstPlayed: null,
-        folder: null,
-        rarest: null,
-        achievements: [],
-        sourceList: [],
-        epicNotice: false,
-        ...gameDetail,
-      } satisfies GameDetail;
+      const id = (args as { id: number }).id;
+      return { ...game(id, "Detalhe"), hero: `https://example.com/detail-${id}.jpg` } as GameDetail;
     }
-    if (cmd === "pick_image") return "C:\\Orbit\\images\\avatar.png";
+    if (cmd === "launch_game" && opts.launchError) throw opts.launchError;
     return undefined;
   });
 
   return render(
     <QueryClientProvider
-      client={
-        new QueryClient({ defaultOptions: { queries: { retry: false } } })
-      }
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
     >
       <MemoryRouter>
         <Profile />
@@ -194,248 +155,363 @@ function setup(opts: SetupOptions = {}) {
   );
 }
 
-it("exibe o novo topo, números, régua em Jogando agora, coroa no 1º favorito, Onde estão suas conquistas e todas as 5 abas", async () => {
-  setup({
-    sessions: [
-      {
-        id: 1,
-        gameId: 3,
-        gameName: "Hollow Knight",
-        startedAt: new Date(2026, 11, 16, 19).getTime() / 1000,
-        endedAt: new Date(2026, 11, 16, 20, 30).getTime() / 1000,
-        minutes: 90,
-      },
-    ],
-  });
+const section = (name: string | RegExp) =>
+  screen.getByRole("heading", { name }).closest("section")!;
+const stage = () => screen.getByRole("region", { name: "Jogando agora e jogos recentes" });
+const images = (el: Element) => [...el.querySelectorAll("img")].map((i) => i.getAttribute("src"));
 
+it("mantém o topo e mostra quatro números e as abas Perfil e Estatísticas", async () => {
+  setup();
   await screen.findByRole("heading", { name: "iSoft" });
-  expect(screen.queryByText(/Nível/i)).toBeNull();
-  expect(screen.queryByText("Steam conectada")).toBeNull();
   const steam = screen.getByRole("img", { name: "Steam · Jogador 7" });
   expect(steam.getAttribute("data-tooltip")).toBe("Jogador 7");
-  expect(steam.parentElement?.children).toHaveLength(2);
   expect(screen.getByRole("button", { name: "Sair da conta" })).toBeTruthy();
 
-  // Números grandes sem caixinhas e zero com classe .zero
-  expect(screen.getByText("1.874")).toBeTruthy();
-  expect(screen.getByText("jogadas no total")).toBeTruthy();
-  expect(screen.getByText("50")).toBeTruthy();
-  expect(screen.getAllByText("finalizados").length).toBeGreaterThanOrEqual(2);
-  expect(screen.getByText("completos")).toBeTruthy();
-  expect(document.querySelectorAll(".zero").length).toBeGreaterThanOrEqual(2);
+  const numbers = document.querySelector(".pf-numbers")!;
+  expect([...numbers.querySelectorAll("p")].map((p) => p.textContent)).toEqual([
+    "1.874horas jogadas",
+    "3.412conquistas",
+    "50jogos",
+    "19órbitas fechadas",
+  ]);
+  expect(screen.queryByText(/finalizados/)).toBeNull();
+  expect(screen.queryByText(/Setup|Onde estão suas conquistas|AMD Ryzen/)).toBeNull();
 
-  // Bio preenchida
-  expect(screen.getByText("Sou o iSoft, gamer de PC.")).toBeTruthy();
+  const tabs = screen.getAllByRole("tab");
+  expect(tabs.map((t) => t.textContent)).toEqual(["Perfil", "Estatísticas"]);
+  expect(tabs[0].getAttribute("aria-selected")).toBe("true");
+  expect(screen.getByRole("tabpanel").getAttribute("aria-labelledby")).toBe(tabs[0].id);
 
-  // Jogando agora com régua e botão Jogar
-  expect(screen.getByText("Jogando agora")).toBeTruthy();
-  expect(screen.getByLabelText("26 de 44 conquistas")).toBeTruthy();
-  expect(screen.getByText("26 de 44 conquistas")).toBeTruthy();
-  const playBtn = screen.getByRole("button", { name: "Jogar" });
-  fireEvent.click(playBtn);
-  await waitFor(() =>
-    expect(invoke).toHaveBeenCalledWith("launch_game", { id: 10 }),
-  );
-
-  // Coroa só no primeiro favorito
-  const favSection = screen
-    .getByRole("heading", { name: /Jogos favoritos/i })
-    .closest("section")!;
-  expect(favSection.querySelectorAll(".crown")).toHaveLength(1);
-
-  // Onde estão suas conquistas
-  const whereSection = screen
-    .getByRole("heading", { name: "Onde estão suas conquistas" })
-    .closest("section")!;
-  await within(whereSection).findByText("BioShock Infinite");
-  expect(within(whereSection).getByText("40/80")).toBeTruthy();
-  expect(within(whereSection).getByText("18/41")).toBeTruthy();
-
-  // Setup preenchido
-  expect(screen.getByText("AMD Ryzen 5 5600")).toBeTruthy();
-
-  // Aba Estatísticas
-  fireEvent.click(screen.getByRole("tab", { name: "Estatísticas" }));
-  await screen.findByText("média de conclusão");
-  expect(screen.getByText("71%")).toBeTruthy();
-  expect(screen.getByText("Mais jogados")).toBeTruthy();
-  expect(screen.getByText("Conquistas mais raras")).toBeTruthy();
-  expect(screen.getByText("Conquistas por origem")).toBeTruthy();
-
-  // Aba Jogos foi removida (já existe a Biblioteca)
-  expect(screen.queryByRole("tab", { name: "Jogos" })).toBeNull();
-
-  // Aba Conquistas
-  fireEvent.click(screen.getByRole("tab", { name: "Conquistas" }));
-  await screen.findByText("Do you need that?");
-
-  // Aba Atividade (sessões e conquistas em ordem de data)
-  fireEvent.click(screen.getByRole("tab", { name: "Atividade" }));
-  await screen.findByText("Sessão registrada pelo Orbit");
-  const sessionLink = screen.getByRole("link", { name: "Hollow Knight" });
-  const unlockTitle = screen.getByText("Do you need that?");
-  expect(
-    Boolean(
-      sessionLink.compareDocumentPosition(unlockTitle) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ),
-  ).toBe(true);
+  fireEvent.keyDown(tabs[0], { key: "ArrowRight" });
+  expect(tabs[1].getAttribute("aria-selected")).toBe("true");
+  expect(document.activeElement).toBe(tabs[1]);
+  expect(screen.getByText("painel de estatísticas")).toBeTruthy();
+  fireEvent.keyDown(tabs[1], { key: "ArrowRight" });
+  expect(tabs[0].getAttribute("aria-selected")).toBe("true");
+  fireEvent.click(tabs[1]);
+  expect(screen.getByText("painel de estatísticas")).toBeTruthy();
 });
 
-it("sugere os 5 mais jogados quando favoritos está vazio e chama update_game com favoriteRank ao clicar", async () => {
-  const gamesList = [
-    game(11, "Portal 2", { minutes: 400 }),
-    game(12, "Satisfactory", { minutes: 13800 }),
-    game(13, "Zenless Zone Zero", { minutes: 6180 }),
-    game(14, "OBS Studio", { minutes: 4020 }),
-    game(15, "Wallpaper Engine", { minutes: 1560 }),
-    game(16, "Resident Evil 7", { minutes: 660 }),
-  ];
+it("põe a bio fora do topo, acima do palco, e ela abre a edição", async () => {
+  setup();
+  const bio = await screen.findByRole("button", { name: "Sou o iSoft, gamer de PC." });
+  expect(bio.closest(".prof-hero")).toBeNull();
+  expect(bio.compareDocumentPosition(stage()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  fireEvent.click(bio);
+  expect(await screen.findByRole("heading", { name: "Editar perfil" })).toBeTruthy();
+});
 
+it("chama de Jogando agora só o jogo aberto e troca o jogo do palco", async () => {
+  setup({
+    profileOver: {
+      recent: [
+        { ...game(10, "Satisfactory"), rating: null },
+        { ...game(3, "Hollow Knight", { installed: false, unlocked: 12, total: 63 }), rating: null },
+      ],
+    },
+    overview: { games: [overviewGame(10, "Satisfactory")] },
+  });
+  await screen.findByRole("heading", { name: "Jogando agora" });
+  const rail = within(stage()).getByRole("group", { name: "Jogos recentes" });
+  expect(within(rail).getAllByRole("button")).toHaveLength(2);
+  expect(within(stage()).getByRole("link", { name: "Satisfactory" }).getAttribute("href")).toBe(
+    "/jogo/10",
+  );
+  await waitFor(() => expect(images(stage())).toContain("https://example.com/hero-10.jpg"));
+  expect(invoke).not.toHaveBeenCalledWith("get_game", expect.anything());
+
+  fireEvent.click(within(stage()).getByRole("button", { name: "Jogar" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("launch_game", { id: 10 }));
+
+  fireEvent.focus(within(rail).getByRole("button", { name: /Hollow Knight/ }));
+  expect(screen.getByRole("heading", { name: "Jogado recentemente" })).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: "Jogando agora" })).toBeNull();
+  expect(within(stage()).getByText(/230 h no total, 12 de 63 conquistas/)).toBeTruthy();
+  // fora do resumo de conquistas, a arte vem de get_game, só do escolhido
+  await waitFor(() => expect(images(stage())).toContain("https://example.com/detail-3.jpg"));
+  expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "get_game")).toHaveLength(1);
+
+  fireEvent.click(within(stage()).getByRole("button", { name: "Instalar" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("install_game", { id: 3 }));
+});
+
+it("sem jogo aberto o palco diz Jogado recentemente, mostra no máximo 5 e o erro ao jogar", async () => {
+  setup({
+    profileOver: {
+      playingNow: null,
+      recent: Array.from({ length: 6 }, (_, i) => ({ ...game(20 + i, "Jogo " + i), rating: null })),
+    },
+    launchError: "Não deu para abrir",
+  });
+  await screen.findByRole("heading", { name: "Jogado recentemente" });
+  expect(screen.queryByRole("heading", { name: "Jogando agora" })).toBeNull();
+  const rail = within(stage()).getByRole("group", { name: "Jogos recentes" });
+  expect(within(rail).getAllByRole("button")).toHaveLength(5);
+  fireEvent.click(within(stage()).getByRole("button", { name: "Jogar" }));
+  expect((await within(stage()).findByRole("alert")).textContent).toBe("Não deu para abrir");
+});
+
+it.each([1, 2, 3, 4, 5])("mostra %i favorito(s), cada capa com link e uma só coroa", async (n) => {
+  setup({
+    profileOver: {
+      favorites: Array.from({ length: n }, (_, i) => game(40 + i, "Fav " + (i + 1))),
+    },
+  });
+  await screen.findByRole("heading", { name: "Favoritos" });
+  const favs = section("Favoritos");
+  const links = within(favs).getAllByRole("link");
+  expect(links.map((l) => l.getAttribute("href")).sort()).toEqual(
+    Array.from({ length: n }, (_, i) => "/jogo/" + (40 + i)),
+  );
+  expect(favs.querySelectorAll(".pf-crown")).toHaveLength(1);
+  expect(
+    within(favs).getByRole("link", { name: "1º favorito, Fav 1, 230 h" }).querySelector(".pf-crown"),
+  ).toBeTruthy();
+});
+
+it("sem favoritos sugere os 5 mais jogados e fixa ao clicar", async () => {
   setup({
     profileOver: { favorites: [] },
-    gamesList,
+    gamesList: [
+      game(11, "Portal 2", { minutes: 400 }),
+      game(12, "Satisfactory", { minutes: 13800 }),
+      game(13, "Zenless Zone Zero", { minutes: 6180 }),
+      game(14, "OBS Studio", { minutes: 4020 }),
+      game(15, "Wallpaper Engine", { minutes: 1560 }),
+      game(16, "Resident Evil 7", { minutes: 660 }),
+    ],
   });
-
-  await screen.findByText(
-    "Mostrando os seus mais jogados como sugestão. Clique pra fixar.",
+  await screen.findByText("Mostrando os seus mais jogados como sugestão. Clique pra fixar.");
+  const favs = section("Favoritos");
+  expect(within(favs).getAllByRole("button")).toHaveLength(5);
+  fireEvent.click(
+    within(favs).getByRole("button", { name: "Fixar Satisfactory como favorito principal" }),
   );
-
-  const favSection = screen
-    .getByRole("heading", { name: /Jogos favoritos/i })
-    .closest("section")!;
-  const slots = within(favSection).getAllByRole("button");
-  expect(slots).toHaveLength(5);
-  expect(within(slots[0]).getByText("Favorito principal")).toBeTruthy();
-  expect(within(slots[1]).getByText("Fixar")).toBeTruthy();
-
-  // O 1º mais jogado é Satisfactory (id 12), o 2º é Zenless Zone Zero (id 13)
-  fireEvent.click(slots[0]);
   await waitFor(() =>
-    expect(invoke).toHaveBeenCalledWith("update_game", {
-      id: 12,
-      patch: { favoriteRank: 1 },
-    }),
+    expect(invoke).toHaveBeenCalledWith("update_game", { id: 12, patch: { favoriteRank: 1 } }),
   );
-
-  fireEvent.click(slots[1]);
   await waitFor(() =>
-    expect(invoke).toHaveBeenCalledWith("update_game", {
-      id: 13,
-      patch: { favoriteRank: 2 },
-    }),
+    expect(
+      within(favs).getByRole<HTMLButtonElement>("button", { name: "Fixar Zenless Zone Zero" })
+        .disabled,
+    ).toBe(false),
+  );
+  fireEvent.click(within(favs).getByRole("button", { name: "Fixar Zenless Zone Zero" }));
+  await waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith("update_game", { id: 13, patch: { favoriteRank: 2 } }),
   );
 });
 
-it("mostra estados vazios: bio clicável, mapa de atividade vazio, convite Mostre seu PC e perfil sem jogos", async () => {
+it("mostra a atividade por dia com horas, conquistas e órbita fechada", async () => {
+  const six = Array.from({ length: 6 }, (_, i) =>
+    ach(100 + i, "C" + i, { gameId: 1, unlockedAt: at(15, 10 + i) }),
+  );
+  setup({
+    timelineList: six,
+    overview: {
+      games: [
+        overviewGame(1, "Satisfactory", { closedAt: at(15, 15) }),
+        overviewGame(2, "Zenless"),
+      ],
+      play: [
+        { day: "2026-12-15", gameId: 1, minutes: 73 },
+        { day: "2026-12-16", gameId: 2, minutes: 33 },
+      ],
+    },
+  });
+  await screen.findByText("Jogou 1 h 13 min e ganhou 6 conquistas");
+  const activity = section("Sua atividade");
+  const days = activity.querySelectorAll("li.pf-day");
+  expect(days).toHaveLength(2);
+  expect(within(days[0] as HTMLElement).getByText("Hoje")).toBeTruthy();
+  expect(within(days[0] as HTMLElement).getByText("Jogou 33 min")).toBeTruthy();
+  expect(within(days[0] as HTMLElement).getByRole("link").getAttribute("href")).toBe("/jogo/2");
+  const yesterday = within(days[1] as HTMLElement);
+  expect(yesterday.getByText("Ontem")).toBeTruthy();
+  expect(yesterday.getByText("Fechou a órbita")).toBeTruthy();
+  expect(yesterday.getByText("+2")).toBeTruthy();
+  expect(days[1].querySelectorAll(".ad-noico")).toHaveLength(4);
+  expect(yesterday.getByText("1 h 13 min")).toBeTruthy();
+  expect(yesterday.getByText("6 conquistas")).toBeTruthy();
+});
+
+it("mostra 5 dias e depois mais 10 por vez", async () => {
+  setup({
+    timelineList: [],
+    overview: {
+      games: [overviewGame(2, "Zenless")],
+      play: Array.from({ length: 16 }, (_, i) => ({
+        day: `2026-12-${String(16 - i).padStart(2, "0")}`,
+        gameId: 2,
+        minutes: 30,
+      })),
+    },
+  });
+  await screen.findByRole("button", { name: "Ver dias anteriores" });
+  const count = () => section("Sua atividade").querySelectorAll("li.pf-day").length;
+  expect(count()).toBe(5);
+  fireEvent.click(screen.getByRole("button", { name: "Ver dias anteriores" }));
+  expect(count()).toBe(15);
+  fireEvent.click(screen.getByRole("button", { name: "Ver dias anteriores" }));
+  expect(count()).toBe(16);
+  expect(screen.queryByRole("button", { name: "Ver dias anteriores" })).toBeNull();
+});
+
+it("na lateral mostra o mapa dos 90 dias com detalhe do dia e as 5 últimas conquistas", async () => {
+  setup({
+    timelineList: Array.from({ length: 7 }, (_, i) => ach(i + 1, "C" + i, { unlockedAt: at(16 - i) })),
+  });
+  await screen.findByRole("link", { name: /C0/ });
+  const map = section("Seus últimos 90 dias");
+  const summary = () => map.querySelector("p")!.textContent;
+  expect(summary()).toBe("1 dia jogando e 2 conquistas");
+  const cells = map.querySelectorAll("svg g");
+  fireEvent.pointerEnter(cells[1]);
+  expect(summary()).toBe("16 de dezembro, 1 h 30 min e 2 conquistas");
+  fireEvent.pointerEnter(cells[0]);
+  expect(summary()).toBe("15 de dezembro, nada por aqui");
+  const svg = map.querySelector("svg")!;
+  fireEvent.blur(svg);
+  fireEvent.focus(svg);
+  expect(summary()).toContain("16 de dezembro");
+  fireEvent.keyDown(svg, { key: "ArrowUp" });
+  expect(summary()).toContain("15 de dezembro");
+
+  const recent = section("Conquistas recentes");
+  expect(within(recent).getAllByRole("listitem")).toHaveLength(5);
+  expect(within(recent).getByText("Satisfactory, hoje")).toBeTruthy();
+  expect(within(recent).getByText("Satisfactory, há 2 dias")).toBeTruthy();
+  expect(within(recent).getByRole("link", { name: "Ver todas" }).getAttribute("href")).toBe(
+    "/conquistas",
+  );
+});
+
+it("aguenta o perfil vazio", async () => {
   setup({
     profileOver: {
       bio: "",
       favorites: [],
       recent: [],
-      trophies: [],
       playingNow: null,
-      setup: [],
-      activity90: [
-        { date: "2026-12-15", minutes: 0, unlocks: 0, level: 0 },
-        { date: "2026-12-16", minutes: 0, unlocks: 0, level: 0 },
-      ],
+      activity90: [{ date: "2026-12-16", minutes: 0, unlocks: 0, level: 0 }],
     },
     gamesList: [],
     timelineList: [],
   });
-
-  const bioBtn = await screen.findByRole("button", { name: /Escreva uma bio/i });
-  expect(screen.queryByText("Jogando agora")).toBeNull();
-  expect(
-    screen.getByRole("button", { name: /Escolha seus 5 jogos favoritos/i }),
-  ).toBeTruthy();
-
-  // Estado vazio do mapa de atividade
-  expect(
-    screen.getByText(/começa a encher quando você jogar pelo Orbit/i),
-  ).toBeTruthy();
-
-  // Convite Mostre seu PC no Setup
-  const setupInvite = screen.getByRole("button", { name: /Mostre seu PC/i });
-  expect(
-    within(setupInvite).getByText(
-      /Processador, placa de vídeo, controle e o que mais quiser/i,
-    ),
-  ).toBeTruthy();
-
-  // Clicar na bio vazia abre o EditProfileDialog
-  fireEvent.click(bioBtn);
-  expect(
-    await screen.findByRole("heading", { name: "Editar perfil" }),
-  ).toBeTruthy();
-
-  fireEvent.click(screen.getByRole("button", { name: "Fechar" }));
-
-  // Clicar no convite Mostre seu PC também abre o EditProfileDialog
-  fireEvent.click(setupInvite);
-  expect(
-    await screen.findByRole("heading", { name: "Editar perfil" }),
-  ).toBeTruthy();
+  const bio = await screen.findByRole("button", { name: "Escreva uma bio" });
+  expect(screen.queryByRole("region", { name: "Jogando agora e jogos recentes" })).toBeNull();
+  await screen.findByRole("button", { name: /Escolha seus 5 jogos favoritos/ });
+  expect(screen.getByText(/começa a encher quando você jogar pelo Orbit/)).toBeTruthy();
+  await screen.findByText("O que você jogar e conquistar aparece aqui, dia por dia.");
+  expect(screen.getByText("Suas próximas conquistas desbloqueadas aparecem aqui.")).toBeTruthy();
+  expect(document.querySelector('img:not([src]), img[src=""]')).toBeNull();
+  fireEvent.click(bio);
+  expect(await screen.findByRole("heading", { name: "Editar perfil" })).toBeTruthy();
 });
 
-it("edita perfil e salva updateProfile e setSetup", async () => {
+it("salva o perfil sem tocar no setup", async () => {
   setup();
-  const editBtn = await screen.findByRole("button", { name: /Editar perfil/ });
-  fireEvent.click(editBtn);
-
-  const nameInput = await screen.findByLabelText("Nome");
-  fireEvent.change(nameInput, { target: { value: "Dudu" } });
-  fireEvent.change(screen.getByLabelText("Bio"), {
-    target: { value: "Nova bio do Orbit." },
-  });
-
-  fireEvent.click(screen.getByRole("button", { name: /Adicionar item/ }));
-  const itemNames = screen.getAllByPlaceholderText("Nome do componente");
-  fireEvent.change(itemNames[1], { target: { value: "RX 6600" } });
-  fireEvent.click(screen.getByRole("button", { name: "Ícone do item 2" }));
-  fireEvent.click(screen.getByRole("option", { name: "Placa de vídeo" }));
-
+  fireEvent.click(await screen.findByRole("button", { name: /Editar perfil/ }));
+  fireEvent.change(await screen.findByLabelText("Nome"), { target: { value: "Dudu" } });
+  expect(screen.queryByText(/setup/i)).toBeNull();
+  expect(screen.queryByRole("button", { name: /Detectar do PC/ })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Salvar alterações" }));
-
   await waitFor(() =>
     expect(invoke).toHaveBeenCalledWith("update_profile", {
-      patch: expect.objectContaining({
-        name: "Dudu",
-        bio: "Nova bio do Orbit.",
-      }),
+      patch: expect.objectContaining({ name: "Dudu" }),
     }),
   );
-  await waitFor(() =>
-    expect(invoke).toHaveBeenCalledWith("set_setup", {
-      items: [
-        { icon: "cpu", name: "AMD Ryzen 5 5600", kind: "Processador" },
-        { icon: "graphics-card", name: "RX 6600", kind: "Placa de vídeo" },
-      ],
-    }),
+  await waitFor(() => expect(screen.queryByRole("heading", { name: "Editar perfil" })).toBeNull());
+  expect(invoke).not.toHaveBeenCalledWith("set_setup", expect.anything());
+});
+
+it("mantém o pendente e o erro de jogar ao trocar de miniatura e voltar", async () => {
+  let reject = (_: string) => {};
+  setup({
+    fail: { launch_game: () => new Promise((_, r) => (reject = r)) },
+  });
+  await screen.findByRole("heading", { name: "Jogando agora" });
+  const thumb = (name: string) =>
+    within(within(stage()).getByRole("group", { name: "Jogos recentes" })).getByRole("button", {
+      name,
+    });
+  const play = () => within(stage()).getByRole<HTMLButtonElement>("button", { name: "Jogar" });
+  fireEvent.click(play());
+  await waitFor(() => expect(play().disabled).toBe(true));
+  fireEvent.click(thumb("Hollow Knight"));
+  expect(play().disabled).toBe(false);
+  fireEvent.click(thumb("Satisfactory"));
+  expect(play().disabled).toBe(true);
+  reject("Não deu para abrir");
+  await within(stage()).findByRole("alert");
+  fireEvent.click(thumb("Hollow Knight"));
+  expect(within(stage()).queryByRole("alert")).toBeNull();
+  fireEvent.click(thumb("Satisfactory"));
+  expect(within(stage()).getByRole("alert").textContent).toBe("Não deu para abrir");
+});
+
+it("clicar numa estrela do mapa não pula para hoje", async () => {
+  setup();
+  await screen.findByRole("heading", { name: "Seus últimos 90 dias" });
+  const map = section("Seus últimos 90 dias");
+  const svg = map.querySelector("svg")!;
+  fireEvent.pointerEnter(map.querySelectorAll("svg g")[0]);
+  fireEvent.focus(svg);
+  expect(map.querySelector("p")!.textContent).toContain("15 de dezembro");
+});
+
+it("mostra o ano nas conquistas recentes de anos anteriores", async () => {
+  setup({
+    timelineList: [ach(1, "Antiga", { unlockedAt: new Date(2025, 2, 3, 12).getTime() / 1000 })],
+  });
+  await screen.findByText("Satisfactory, em 3 de março de 2025");
+});
+
+it("avisa nas conquistas recentes enquanto carrega e quando falha", async () => {
+  setup({ fail: { unlock_timeline: () => new Promise(() => {}) } });
+  await screen.findByRole("heading", { name: "Conquistas recentes" });
+  expect(within(section("Conquistas recentes")).getByText("Carregando conquistas…")).toBeTruthy();
+  cleanup();
+  setup({ fail: { unlock_timeline: () => Promise.reject("boom") } });
+  await screen.findByRole("heading", { name: "Conquistas recentes" });
+  await within(section("Conquistas recentes")).findByText(
+    "Não consegui carregar suas conquistas.",
   );
 });
 
-it("agrupa a régua em até 80 tracinhos quando total > 80 e oferece Instalar para jogo Steam não instalado", async () => {
+it("sem favoritos e com falha na lista de jogos mostra o erro e tenta de novo", async () => {
+  let calls = 0;
   setup({
-    profileOver: {
-      playingNow: game(99, "Halo: The Master Chief Collection", {
-        installed: false,
-        sources: ["steam"],
-        unlocked: 350,
-        total: 700,
-      }),
+    profileOver: { favorites: [] },
+    fail: {
+      list_games: () =>
+        ++calls === 1 ? Promise.reject("Falhou a lista") : Promise.resolve([game(11, "Portal 2")]),
     },
   });
-
-  const ruler = await screen.findByLabelText("350 de 700 conquistas");
-  expect(ruler.querySelectorAll("i")).toHaveLength(80);
-  expect(ruler.querySelectorAll("i.on")).toHaveLength(40);
-
-  const installBtn = screen.getByRole("button", { name: /Instalar/i });
-  fireEvent.click(installBtn);
-  await waitFor(() =>
-    expect(invoke).toHaveBeenCalledWith("install_game", { id: 99 }),
-  );
+  await screen.findByRole("heading", { name: "Favoritos" });
+  const favs = section("Favoritos");
+  expect((await within(favs).findByRole("alert")).textContent).toContain("Falhou a lista");
+  fireEvent.click(within(favs).getByRole("button", { name: "Tentar de novo" }));
+  await within(favs).findByRole("button", { name: /Fixar Portal 2/ });
 });
 
+it("põe os favoritos no Tab em ordem do 1º ao 5º", async () => {
+  setup({
+    profileOver: { favorites: Array.from({ length: 5 }, (_, i) => game(40 + i, "Fav " + i)) },
+  });
+  await screen.findByRole("heading", { name: "Favoritos" });
+  expect(
+    within(section("Favoritos"))
+      .getAllByRole("link")
+      .map((l) => l.getAttribute("href")),
+  ).toEqual(["/jogo/40", "/jogo/41", "/jogo/42", "/jogo/43", "/jogo/44"]);
+});
+
+it.each([["square", "rounded"], ["round", "circle"]] as const)(
+  "desenha a foto grande no formato %s",
+  async (avatarShape, rim) => {
+    setup({ profileOver: { avatar: "https://example.com/a.png", avatarShape } });
+    const photo = await screen.findByRole("img", { name: "iSoft" });
+    expect(photo.closest(".horizon-rim")!.classList.contains(rim)).toBe(true);
+  },
+);

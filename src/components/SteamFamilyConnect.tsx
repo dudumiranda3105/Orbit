@@ -6,6 +6,9 @@ import {
   steamFamilyQrPoll,
   type QrSession,
 } from "../lib/api";
+import { Button, UsersThree } from "../ui";
+import { ConfirmDialog } from "./ConfirmDialog";
+import { Ok, Row } from "./settings/parts";
 
 export function SteamFamilyConnect({
   connected,
@@ -22,6 +25,7 @@ export function SteamFamilyConnect({
     "idle" | "loading" | "waiting" | "scanned" | "disconnecting"
   >("idle");
   const [error, setError] = useState("");
+  const [confirming, setConfirming] = useState(false);
   const activeRef = useRef(false);
   const timerRef = useRef<number | null>(null);
 
@@ -124,74 +128,83 @@ export function SteamFamilyConnect({
     try {
       await steamFamilyDisconnect();
       setStatus("idle");
+      setConfirming(false);
       onDisconnected();
     } catch (e) {
       setStatus("idle");
+      setConfirming(false);
       setError(String(e));
     }
   }
 
   return (
-    <div className="field key-saved">
-      <label>Steam Família (donos de todos os jogos)</label>
-      {connected && !session ? (
-        <div className="key-saved-row">
-          <span>Conectada para buscar todos os donos da família</span>
-          <button
-            type="button"
-            className="btn soft sm"
+    <Row
+      icon={<UsersThree size={24} />}
+      title="Steam Família"
+      desc="Mostra de quem é cada jogo compartilhado."
+      below={
+        (session || error) && (
+          <>
+            {session && (
+              <div className="so-qr">
+                {qrUrl ? (
+                  <img src={qrUrl} alt="QR Code para conectar Steam Família" />
+                ) : (
+                  <div className="so-qr-wait">Gerando QR Code…</div>
+                )}
+                <div>
+                  <b>
+                    {status === "scanned"
+                      ? "Confirme o login no app da Steam…"
+                      : "Escaneie com o app da Steam no celular"}
+                  </b>
+                  <p>
+                    Sua sessão fica salva só no Gerenciador de Credenciais do Windows e
+                    puxa todos os jogos e donos da família automaticamente.
+                  </p>
+                  <Button size="sm" onClick={cancelQr}>
+                    Cancelar
+                  </Button>
+                </div>
+              </div>
+            )}
+            {error && (
+              <p className="so-err" role="alert">
+                {error}
+              </p>
+            )}
+          </>
+        )
+      }
+    >
+      {session ? null : connected ? (
+        <>
+          <Ok>Conectada</Ok>
+          <Button
+            size="sm"
+            variant="danger"
             disabled={status === "disconnecting"}
-            onClick={disconnect}
+            onClick={() => setConfirming(true)}
           >
             {status === "disconnecting" ? "Desconectando…" : "Desconectar"}
-          </button>
-        </div>
-      ) : session ? (
-        <div className="steam-qr-box">
-          {qrUrl ? (
-            <img
-              src={qrUrl}
-              alt="QR Code para conectar Steam Família"
-              className="steam-qr-img"
-            />
-          ) : (
-            <div className="steam-qr-placeholder">Gerando QR Code…</div>
-          )}
-          <div className="steam-qr-copy">
-            <strong>
-              {status === "scanned"
-                ? "Confirme o login no app da Steam…"
-                : "Escaneie com o app da Steam no celular"}
-            </strong>
-            <span>
-              Sua sessão fica salva só no Gerenciador de Credenciais do Windows e
-              puxa todos os jogos e donos da família automaticamente.
-            </span>
-            <button
-              type="button"
-              className="btn soft sm"
-              onClick={cancelQr}
-            >
-              Cancelar
-            </button>
-          </div>
-        </div>
+          </Button>
+        </>
       ) : (
-        <div className="key-saved-row">
-          <span>
-            Conecte uma vez por QR Code para mostrar quem tem cópia de cada jogo.
-          </span>
-          <button
-            type="button"
-            className="btn soft sm"
-            disabled={status === "loading"}
-            onClick={startQr}
-          >
-            {status === "loading" ? "Gerando QR…" : "Conectar via QR Code"}
-          </button>
-        </div>
+        <Button size="sm" disabled={status === "loading"} onClick={startQr}>
+          {status === "loading" ? "Gerando QR…" : "Conectar via QR Code"}
+        </Button>
       )}
-      {error && <small role="alert">{error}</small>}
-    </div>
+      {confirming && (
+        <ConfirmDialog
+          title="Desconectar a Steam Família?"
+          text="O Orbit deixa de buscar os donos dos jogos da família. Você pode conectar de novo por QR Code."
+          confirmLabel="Desconectar"
+          icon={<UsersThree size={34} />}
+          busy={status === "disconnecting"}
+          onConfirm={() => void disconnect()}
+          onClose={() => setConfirming(false)}
+        />
+      )}
+    </Row>
   );
 }

@@ -1,0 +1,21 @@
+.ps-vortex {
+  position: absolute;
+  display: block;
+  max-width: none;
+  transform: translate(-50%, -50%);
+}
+.ps-vortex canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+}
+
+/* Sem WebGL. */
+.ps-vortex.off canvas {
+  display: none;
+}
+.ps-vortex.off {
+  border-radius: 50%;
+  background: radial-gradient(circle closest-side, #000 42%, var(--accent-text) 43%, #0000 60%);
+}
