@@ -8,6 +8,7 @@ export type SectionId =
   | "pastas"
   | "notificacoes"
   | "discord"
+  | "dados"
   | "sobre"
   | "dev";
 

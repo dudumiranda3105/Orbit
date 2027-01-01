@@ -98,7 +98,7 @@ impl Default for Settings {
             notify_windows: true,
             notify_sound: true,
             notify_position: "bottom-right".into(),
-            autostart: true,
+            autostart: false,
             steam_id: None,
             steam_locked: false,
             discord_rpc: false,
@@ -109,6 +109,9 @@ impl Default for Settings {
 }
 pub fn prefs(db: &Db) -> AppResult<Settings> {
     Ok(settings::get(db, "settings")?.unwrap_or_default())
+}
+pub fn autostart_chosen(db: &Db) -> AppResult<bool> {
+    Ok(settings::get(db, "autostartChosen")?.unwrap_or(false))
 }
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1105,8 +1108,10 @@ pub fn get_stats(state: App) -> AppResult<Value> {
     Ok(v)
 }
 #[tauri::command(async)]
-pub fn get_settings(state: App) -> AppResult<Settings> {
-    prefs(&state.db)
+pub fn get_settings(state: App) -> AppResult<Value> {
+    let mut view = json!(prefs(&state.db)?);
+    view["autostartChosen"] = json!(autostart_chosen(&state.db)?);
+    Ok(view)
 }
 #[tauri::command(async)]
 pub fn set_discord_screen(state: App, path: String) -> AppResult<()> {
@@ -1187,10 +1192,11 @@ pub fn set_discord_avatar_url(state: App, url: Option<String>) -> AppResult<()> 
     state.discord.notify();
     Ok(())
 }
-pub fn autostart(app: &AppHandle, enabled: bool) -> AppResult<()> {
+pub fn autostart(app: &AppHandle, enabled: bool) -> AppResult<bool> {
     use tauri_plugin_autostart::ManagerExt;
     let manager = app.autolaunch();
-    if enabled != manager.is_enabled().map_err(err)? {
+    let previous = manager.is_enabled().map_err(err)?;
+    if enabled != previous {
         if enabled {
             manager.enable()
         } else {
@@ -1198,7 +1204,7 @@ pub fn autostart(app: &AppHandle, enabled: bool) -> AppResult<()> {
         }
         .map_err(err)?;
     }
-    Ok(())
+    Ok(previous)
 }
 fn merge_settings_patch(old: &Settings, patch: &Value) -> AppResult<Settings> {
     let mut v = json!(old);
@@ -1268,10 +1274,20 @@ pub async fn set_settings(app: AppHandle, state: App<'_>, patch: Value) -> AppRe
             }
         }
     }
-    if old.autostart != s.autostart {
-        autostart(&app, s.autostart)?;
+    if patch.get("autostart").is_some() {
+        let text = serde_json::to_string(&s).map_err(err)?;
+        let previous = autostart(&app, s.autostart)?;
+        let saved = state.db.conn().execute(
+            "INSERT OR REPLACE INTO settings(key,value) VALUES('settings',?1),('autostartChosen','true')",
+            [text],
+        );
+        if let Err(e) = saved {
+            let _ = autostart(&app, previous);
+            return Err(e.into());
+        }
+    } else {
+        settings::set(&state.db, "settings", &s)?;
     }
-    settings::set(&state.db, "settings", &s)?;
     state.discord.notify();
     Ok(())
 }
@@ -2594,7 +2610,7 @@ mod tests {
         let db = Db::open_in_memory().unwrap();
         let defaults = json!(prefs(&db).unwrap());
         assert_eq!(defaults["notifyPosition"], "bottom-right");
-        assert_eq!(defaults["autostart"], true);
+        assert_eq!(defaults["autostart"], false);
         let patch = json!({"rating":null});
         assert_eq!(field::<Option<i64>>(&patch, "rating").unwrap(), Some(None));
         assert_eq!(field::<Option<i64>>(&patch, "favoriteRank").unwrap(), None);

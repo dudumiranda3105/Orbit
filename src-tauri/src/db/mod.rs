@@ -4,6 +4,7 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 pub mod achievements;
+pub mod backup;
 pub mod family;
 pub mod folders;
 pub mod games;
@@ -46,7 +47,13 @@ pub struct Db {
 
 impl Db {
     pub fn open(path: &Path) -> AppResult<Db> {
-        Self::init(Connection::open(path)?)
+        let existed = path.try_exists()?;
+        let conn = Connection::open(path)?;
+        let version = supported_version(&conn)?;
+        if existed && version < MIGRATIONS.len() && path.metadata()?.len() > 0 {
+            backup::automatic(&conn, path, "antes-da-migracao")?;
+        }
+        Self::init(conn)
     }
 
     #[cfg(test)]
@@ -77,8 +84,18 @@ fn migrate(conn: &mut Connection) -> AppResult<()> {
     migrate_upto(conn, MIGRATIONS.len())
 }
 
+fn supported_version(conn: &Connection) -> AppResult<usize> {
+    let version = conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?;
+    if !(0..=MIGRATIONS.len() as i64).contains(&version) {
+        return Err(crate::AppError::Parse(
+            "Este banco é de uma versão incompatível do Orbit. Abra-o com a versão mais recente do app.".into(),
+        ));
+    }
+    Ok(version as usize)
+}
+
 fn migrate_upto(conn: &mut Connection, end: usize) -> AppResult<()> {
-    let current = conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? as usize;
+    let current = supported_version(conn)?;
     for (i, (sql, creates)) in MIGRATIONS[..end].iter().enumerate().skip(current) {
         // Apagar `sources` com as chaves ligadas zeraria o `source_id` das sessões. O SQLite só
         // aceita desligar fora de uma transação.

@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { expect, it } from "vitest";
 
 it("src/ui só importa do React e de arquivos da própria pasta", () => {
@@ -12,7 +12,12 @@ it("src/ui só importa do React e de arquivos da própria pasta", () => {
     const imports = code.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)["']([^"']+)["']/g);
     return [...imports]
       .map((match) => match[1])
-      .filter((path) => path !== "react" && !path.startsWith("./"))
+      .filter((specifier) => {
+        if (specifier === "react") return false;
+        if (!specifier.startsWith("./") && !specifier.startsWith("../")) return true;
+        const target = relative(__dirname, resolve(__dirname, dirname(file), specifier));
+        return isAbsolute(target) || target === ".." || target.startsWith(`..${sep}`);
+      })
       .map((path) => `${file}: ${path}`);
   });
   expect(files.length).toBeGreaterThan(0);

@@ -8,17 +8,17 @@ import {
   PlugsConnected,
   WarningCircle,
 } from "../../ui";
-import { SourceIcon } from "../SourceIcon";
-import { SteamFamilyConnect } from "../SteamFamilyConnect";
-import { ConfirmDialog } from "../ConfirmDialog";
-import { background } from "../../lib/media";
+import { SourceIcon } from "../shared/SourceIcon";
+import { SteamFamilyConnect } from "./SteamFamilyConnect";
+import { ConfirmDialog } from "../shared/ConfirmDialog";
+import { background } from "../../lib/utils/media";
 import {
   openRetroPage,
   retroConnect,
   retroDisconnect,
   retroSync,
-} from "../../lib/api";
-import type { AccountStatus, AvatarShape, LocalSteamUser, Settings } from "../../lib/api";
+} from "../../lib/services/api";
+import type { AccountStatus, AvatarShape, LocalSteamUser, Settings } from "../../lib/services/api";
 import { Ok, Row, Section, type SectionId } from "./parts";
 
 function Status({ account }: { account?: AccountStatus }) {
@@ -332,6 +332,7 @@ export function Contas({
   onRetroChanged,
   onRetroDisconnected,
   onRetroConnected,
+  orbitAccount,
 }: {
   active: SectionId;
   settings: Settings;
@@ -358,6 +359,7 @@ export function Contas({
   onRetroChanged: () => void;
   onRetroDisconnected: () => void;
   onRetroConnected: () => void;
+  orbitAccount?: React.ReactNode;
 }) {
   const linked = settings.steamLocked && settings.steamId;
   const lockedUser = users.find((u) => u.steamId === settings.steamId);
@@ -366,6 +368,7 @@ export function Contas({
   const clearing = !profile.trim() && profileDraft !== null && Boolean(settings.steamId);
   return (
     <Section id="contas" active={active} title="Contas e lojas" intro="De onde vêm seus jogos, conquistas e capas.">
+      {orbitAccount}
       <Row
         icon={<SourceIcon kind="steam" size={24} />}
         title="Steam"

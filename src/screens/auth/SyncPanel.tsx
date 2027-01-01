@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Button } from "../../ui";
-import type { SyncProgress } from "../../lib/api";
+import type { SyncProgress } from "../../lib/services/api";
 import { ErrorLine } from "./fields";
 
 export const PHASE_TEXT: Record<SyncProgress["phase"], string> = {

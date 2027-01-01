@@ -1,6 +1,6 @@
 import { Button, FolderPlus } from "../../ui";
-import { PathText } from "../../components/PathText";
-import type { OrbitGamesSuggestion } from "../../lib/api";
+import { PathText } from "../../components/shared/PathText";
+import type { OrbitGamesSuggestion } from "../../lib/services/api";
 
 export function GamesStep({ suggestion, folder, disabled, onOther }: {
   suggestion: OrbitGamesSuggestion | null;

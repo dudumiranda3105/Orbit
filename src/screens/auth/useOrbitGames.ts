@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
-import { createOrbitGames, orbitGamesSuggestion, type OrbitGamesSuggestion } from "../../lib/api";
+import { createOrbitGames, orbitGamesSuggestion, type OrbitGamesSuggestion } from "../../lib/services/api";
 
 /** Depois disso a sugestão conta como indisponível e o passo some. */
 const GIVE_UP_MS = 4000;

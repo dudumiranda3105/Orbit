@@ -1,0 +1,91 @@
+.app-window {
+  display: flex;
+  flex-direction: column;
+}
+
+.app-window > .page-enter {
+  flex: 1 0 auto;
+}
+
+/* Linha de luz: faixa única no fim da página. */
+.app-footer {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 26px;
+  height: 74px;
+  margin-top: 70px;
+  padding: 0 36px;
+  overflow: clip;
+  color: var(--mute);
+  font-size: 13.5px;
+}
+
+.app-footer::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 1px;
+  background: linear-gradient(90deg, var(--accent-text), var(--line) 34%);
+}
+
+.app-footer::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 340px;
+  height: 74px;
+  pointer-events: none;
+  background: radial-gradient(
+    80% 90% at 20% 0,
+    color-mix(in srgb, var(--accent-text) 15%, transparent),
+    transparent
+  );
+}
+
+.app-footer-logo {
+  display: flex;
+  border-radius: 6px;
+}
+
+.app-footer-logo img {
+  display: block;
+  width: auto;
+  height: 28px;
+}
+
+.app-footer-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 22px;
+  font-size: 13px;
+}
+
+.app-footer-meta b {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+
+.app-footer .app-footer-up {
+  position: relative;
+  z-index: 1;
+  flex: none;
+  margin-left: auto;
+  padding: 10px 0;
+  color: var(--ink);
+  font-size: 14px;
+}
+
+.app-footer :is(a, button):focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 3px;
+}
+
+@media (max-width: 1080px) {
+  .app-footer {
+    padding-inline: 26px;
+  }
+}

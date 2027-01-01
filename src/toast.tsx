@@ -1,11 +1,11 @@
 import { createRoot } from "react-dom/client";
 import { useState, type CSSProperties } from "react";
-import { Trophy } from "./ui/OrbitActionIcons";
+import { Trophy } from "./ui/icons/OrbitActionIcons";
 import { convertFileSrc, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { AchievementView, Settings } from "./lib/api";
-import { applyAccentVars } from "./ui/accent";
-import { formatPct } from "./lib/format";
+import type { AchievementView, Settings } from "./lib/services/api";
+import { applyAccentVars } from "./ui/foundation/accent";
+import { formatPct } from "./lib/utils/format";
 import { CARD_H, CARD_W, GROUND_PATH, cometPath, linePath, toastSky } from "./toastSky";
 import "@fontsource/space-grotesk/600.css";
 import "@fontsource/onest/400.css";

@@ -1,6 +1,6 @@
 import { createPortal } from "react-dom";
 import { ArrowsClockwise, Check, WarningCircle, X } from "../../ui";
-import type { SyncProgress } from "../../lib/api";
+import type { SyncProgress } from "../../lib/services/api";
 
 const PHASE_LABELS: Record<SyncProgress["phase"], string> = {
   steam: "Sincronizando a Steam",

@@ -10,7 +10,7 @@ import { it, expect, vi, afterEach, beforeEach } from "vitest";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import App from "./App";
-import { saveSupabaseConfig } from "./lib/supabase";
+import { saveSupabaseConfig } from "./lib/services/supabase";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),

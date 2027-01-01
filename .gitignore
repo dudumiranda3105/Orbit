@@ -1,16 +1,14 @@
-.superpowers/
+# Dependências e build web
 node_modules/
-src-tauri/target/
-dist/
-dist-ssr/
-*.local
-*.log
-.vscode/*
-!.vscode/extensions.json
-.idea/
-.claude/
+/dist/
 
-# Local configuration and private build credentials
+# Arquivos gerados localmente
+/docs/.playwright-cli/
+/supabase/.branches/
+/supabase/.temp/
+*.log
+
+# Configuração local e credenciais de assinatura
 .env
 .env.*
 !.env.example
@@ -18,4 +16,3 @@ dist-ssr/
 *.pfx
 *.p12
 *.key
-CLAUDE.md

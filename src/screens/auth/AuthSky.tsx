@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef } from "react";
-import { canLoop, useLoop } from "../../lib/useLoop";
+import { canLoop, useLoop } from "../../lib/hooks/useLoop";
 import { createSky, drawSky, type SkyScene } from "./sky";
 
 /** O céu atrás da tela de entrada. Com movimento reduzido desenha parado a cada mudança. */

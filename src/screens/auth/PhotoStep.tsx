@@ -1,6 +1,6 @@
 import { User } from "../../ui";
-import type { AvatarShape } from "../../lib/api";
-import { media } from "../../lib/media";
+import type { AvatarShape } from "../../lib/services/api";
+import { media } from "../../lib/utils/media";
 import { arrowPick, Field } from "./fields";
 
 const SHAPES: [AvatarShape, string][] = [["round", "Redonda"], ["square", "Quadrada"]];
