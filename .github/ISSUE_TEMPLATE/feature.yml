@@ -1,0 +1,21 @@
+name: Sugerir uma melhoria
+description: Conte o que gostaria de fazer no Orbit.
+title: "[Sugestão] "
+body:
+  - type: input
+    id: orbit
+    attributes:
+      label: Versão do Orbit
+  - type: textarea
+    id: context
+    attributes:
+      label: Qual dificuldade você encontrou?
+      description: Descreva os passos que você segue hoje, sem incluir dados pessoais.
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: Como a mudança ajudaria?
+    validations:
+      required: true

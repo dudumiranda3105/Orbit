@@ -1,7 +1,7 @@
 import { useState, type KeyboardEvent } from "react";
 import { Check, Key, LockSimple } from "../../ui";
-import type { LocalSteamUser } from "../../lib/api";
-import { media } from "../../lib/media";
+import type { LocalSteamUser } from "../../lib/services/api";
+import { media } from "../../lib/utils/media";
 import { arrowPick, Field } from "./fields";
 
 function Account({ user, checked, focus, onPick, onArrow }: {

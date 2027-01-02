@@ -9,7 +9,7 @@ import {
   PlanetFlag,
   SignOut,
 } from "../../ui";
-import { LogWebhook } from "../LogWebhook";
+import { LogWebhook } from "./LogWebhook";
 import { Row, Section, type SectionId } from "./parts";
 
 export function Desenvolvimento({

@@ -1,5 +1,5 @@
-import type { AvatarShape } from "../../lib/api";
-import { media } from "../../lib/media";
+import type { AvatarShape } from "../../lib/services/api";
+import { media } from "../../lib/utils/media";
 import { ringPoint, skyPlace } from "./sky";
 import { QUESTIONS, type StepId } from "./steps";
 

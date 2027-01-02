@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { SyncProgress } from "../../lib/api";
+import type { SyncProgress } from "../../lib/services/api";
 
 const START: SyncProgress = { phase: "stores", done: 0, total: 0, error: null };
 // Fatia do progresso geral que cada fase ocupa: começo e tamanho.

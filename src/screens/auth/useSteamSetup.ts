@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { detectSteam, getProfile, getSettings, type AvatarShape, type ProfileView, type SteamDetection } from "../../lib/api";
+import { detectSteam, getProfile, getSettings, type AvatarShape, type ProfileView, type SteamDetection } from "../../lib/services/api";
 
 /** O que a configuração inicial precisa saber do PC: contas da Steam e o perfil que já existe. */
 export function useSteamSetup(active: boolean, onProfile: (profile: ProfileView) => void) {

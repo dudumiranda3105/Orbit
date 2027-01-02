@@ -1,7 +1,7 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
-import { installErrorLog } from "./lib/errorLog";
+import { installErrorLog } from "./lib/services/errorLog";
 import "./styles/base.css";
 
 installErrorLog();

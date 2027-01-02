@@ -1,5 +1,5 @@
 import { Bell, Button, Segmented, Toggle } from "../../ui";
-import type { Settings } from "../../lib/api";
+import type { Settings } from "../../lib/services/api";
 import { Row, Section, type SectionId } from "./parts";
 
 export function Notificacoes({

@@ -1,0 +1,44 @@
+name: Relatar um problema
+description: Descreva o que aconteceu e como reproduzir o erro.
+title: "[Erro] "
+body:
+  - type: markdown
+    attributes:
+      value: O relato é público. Remova e-mails, chaves, tokens e caminhos pessoais de textos, imagens e logs.
+  - type: input
+    id: orbit
+    attributes:
+      label: Versão do Orbit
+      placeholder: "Ex. 0.6.1"
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Versão do Windows
+      placeholder: Windows 11 24H2
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Passos para reproduzir
+      placeholder: |
+        1. Abri a Biblioteca.
+        2. Selecionei um jogo.
+        3. Cliquei em Jogar.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: O que você esperava?
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: O que aconteceu?
+      description: Inclua a mensagem de erro, se houver.
+    validations:
+      required: true

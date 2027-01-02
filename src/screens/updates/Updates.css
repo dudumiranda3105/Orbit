@@ -1,0 +1,207 @@
+.wrap.updates {
+  width: 100%;
+  max-width: 1130px;
+  --glow: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.updates-head,
+.updates-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.updates-head {
+  justify-content: space-between;
+  margin-bottom: 20px;
+}
+.updates-head h1 {
+  font: 600 clamp(32px, 4vw, 40px)/1.1 var(--head);
+  letter-spacing: -.035em;
+}
+.updates-version p {
+  margin-top: 8px;
+  color: var(--mute);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.updates-version strong {
+  color: var(--accent-text);
+  font-weight: 500;
+  margin-right: 6px;
+}
+.updates-version [role="alert"] {
+  color: var(--danger);
+}
+.updates-map {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  height: clamp(285px, 39vh, 400px);
+}
+.updates-sky,
+.updates-points {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.updates-sky {
+  mask-image: linear-gradient(90deg, transparent, black 12% 88%, transparent);
+  fill: var(--accent-hi);
+}
+.updates-sky > circle,
+.updates-orbit-line {
+  opacity: .65;
+}
+.updates-sky > path {
+  fill: none;
+  vector-effect: non-scaling-stroke;
+}
+.updates-orbit-line {
+  stroke: var(--accent-text);
+  stroke-width: 1.5;
+  filter: drop-shadow(0 0 5px var(--accent));
+}
+.updates-comet {
+  opacity: 0;
+  filter: drop-shadow(0 0 4px var(--accent-hi)) drop-shadow(0 0 9px var(--accent));
+}
+.updates-star-line {
+  stroke: var(--accent-text);
+  opacity: .3;
+  stroke-dasharray: 2 4;
+}
+.updates-horizon {
+  position: absolute;
+  inset: 0;
+  mask-image: linear-gradient(90deg, transparent 3%, black 32% 68%, transparent 97%);
+}
+.updates-horizon::before {
+  content: "";
+  position: absolute;
+  top: 55%;
+  left: -12%;
+  width: 124%;
+  height: 330%;
+  border-radius: 50%;
+  background: var(--bg);
+  border-top: 2px solid var(--accent-hi);
+  box-shadow:
+    0 -2px 8px var(--accent-text),
+    0 -10px 36px var(--glow),
+    0 -22px 65px color-mix(in srgb, var(--accent) 25%, transparent),
+    inset 0 8px 30px var(--glow);
+}
+.updates-map h2 {
+  position: absolute;
+  inset: 62% 0 auto;
+  text-align: center;
+  color: var(--accent-hi);
+  font: 500 14px/1.25 var(--body);
+}
+.updates-map h2 strong {
+  display: block;
+  margin-top: 4px;
+  color: var(--ink);
+  font: 600 clamp(48px, 8vh, 78px)/1 var(--head);
+  letter-spacing: -.065em;
+}
+.updates-points button {
+  position: absolute;
+  left: var(--point-x);
+  top: var(--point-y);
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  color: var(--mute);
+}
+.updates-planet {
+  display: grid;
+  place-items: center;
+  width: 50px;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: #101013;
+  box-shadow: 0 0 0 1px #ffffff35;
+  color: var(--ink);
+}
+.updates-point-label {
+  position: absolute;
+  top: calc(100% + 10px);
+  left: 50%;
+  transform: translateX(-50%);
+  font: 600 15px/1.25 var(--head);
+}
+.updates-points button:is(:hover, [aria-pressed="true"]) {
+  color: var(--ink);
+}
+.updates-points button:is(:hover, [aria-pressed="true"]) .updates-planet {
+  color: var(--accent-text);
+  box-shadow: 0 0 0 2px currentColor, 0 0 28px var(--glow);
+}
+.updates-points button:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 5px;
+}
+.updates-detail {
+  max-width: 610px;
+  margin: 12px auto 0;
+  text-align: center;
+}
+.updates-index {
+  color: var(--accent-text);
+  font: 600 13px var(--head);
+  letter-spacing: .08em;
+}
+.updates-detail h3 {
+  margin: 6px 0;
+  font: 600 clamp(21px, 2.6vw, 28px)/1.2 var(--head);
+  letter-spacing: -.035em;
+}
+.updates-detail p {
+  font-size: 15px;
+  line-height: 1.55;
+  color: var(--mute);
+  text-wrap: pretty;
+}
+.updates-detail a {
+  margin-top: 16px;
+}
+.update-banner a {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .updates-planet {
+    transition: box-shadow .25s, color .2s;
+  }
+}
+@media (max-width: 540px) {
+  .updates-planet {
+    width: 42px;
+  }
+  .updates-point-label {
+    font-size: 12px;
+  }
+}
+@media (max-height: 680px) {
+  .updates-head {
+    margin-bottom: 6px;
+  }
+  .updates-map {
+    height: 244px;
+  }
+  .updates-planet {
+    width: 42px;
+  }
+  .updates-point-label {
+    top: calc(100% + 6px);
+    font-size: 14px;
+  }
+  .updates-detail {
+    margin-top: 0;
+  }
+  .updates-detail a {
+    margin-top: 10px;
+  }
+}

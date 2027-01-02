@@ -1,0 +1,4 @@
+project_id = "orbit"
+
+[functions.delete-account]
+verify_jwt = false

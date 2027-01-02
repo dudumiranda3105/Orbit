@@ -17,6 +17,7 @@ mod stats;
 mod sync;
 mod toast;
 mod tracker;
+mod updates;
 mod watcher;
 use commands::Runtime;
 pub use error::{AppError, AppResult};
@@ -30,6 +31,15 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Emitter, Manager,
 };
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+
+#[tauri::command]
+fn hide_to_tray(app: AppHandle) -> AppResult<()> {
+    if let Some(w) = app.get_webview_window("main") {
+        w.hide().map_err(|e| AppError::Api(e.to_string()))?;
+    }
+    Ok(())
+}
 #[cfg(target_os = "windows")]
 fn style_main_window(app: &AppHandle) {
     use windows_sys::Win32::Graphics::Dwm::{
@@ -220,7 +230,14 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
+            hide_to_tray,
+            db::backup::export_database,
+            db::backup::open_backup_folder,
+            db::backup::restore_database,
+            updates::check_update,
+            updates::install_update,
             commands::home,
             commands::list_games,
             commands::get_game,
@@ -279,8 +296,21 @@ pub fn run() {
             logfile::record(concat!("Orbit ", env!("CARGO_PKG_VERSION"), " iniciado"));
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
-            let db = Arc::new(db::Db::open(&dir.join("orbit.db"))?);
+            let db = match db::backup::open(&dir) {
+                Ok(db) => Arc::new(db),
+                Err(e) => {
+                    log_error!("Orbit: {e}");
+                    let handle = app.handle().clone();
+                    app.dialog()
+                        .message(e.to_string())
+                        .title("Orbit não conseguiu abrir os dados")
+                        .kind(MessageDialogKind::Error)
+                        .show(move |_| handle.exit(1));
+                    return Ok(());
+                }
+            };
             let s = commands::prefs(&db)?;
+            let autostart_chosen = commands::autostart_chosen(&db)?;
             let callback = app.handle().clone();
             // Criado vazio já aqui: pastas adicionadas antes do segundo plano começar não se perdem.
             let mut w = watcher::AchievementWatcher::new(db.clone(), move |events| {
@@ -326,7 +356,7 @@ pub fn run() {
                     }
                 })
                 .build(app)?;
-            if let Err(e) = commands::autostart(app.handle(), s.autostart) {
+            if autostart_chosen && let Err(e) = commands::autostart(app.handle(), s.autostart) {
                 log_error!("Orbit: {e}");
             }
             style_main_window(app.handle());
@@ -342,7 +372,9 @@ pub fn run() {
         .on_window_event(|w, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                let _ = w.hide();
+                if w.label() == "main" {
+                    let _ = w.emit("orbit-request-close", ());
+                }
             }
         })
         .run(tauri::generate_context!())

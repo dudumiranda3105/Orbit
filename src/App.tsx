@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import {
   HashRouter,
+  Link,
   Routes,
   Route,
   Navigate,
@@ -14,9 +15,9 @@ import {
 } from "@tanstack/react-query";
 import { listen } from "@tauri-apps/api/event";
 import { isTauri, invoke } from "@tauri-apps/api/core";
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import * as api from "./lib/api";
-import { applyAccentVars, DEFAULT_ACCENT } from "./ui";
+import * as api from "./lib/services/api";
+import { useAppUpdate } from "./lib/services/updates";
+import { applyAccentVars, Button, DEFAULT_ACCENT, SkyDialog } from "./ui";
 import {
   ensureFreshSession,
   refreshBackoffSeconds,
@@ -24,17 +25,18 @@ import {
   getStoredSession,
   syncOrbitAvatarToDiscord,
   type AuthMode,
-} from "./lib/supabase";
-import { TopBar } from "./components/TopBar";
-import { Footer } from "./components/Footer";
-import { OrbitSplash, type WindowTransitionPhase } from "./components/OrbitSplash";
-import { Home } from "./screens/Home";
-import { Library } from "./screens/Library";
-import { GameDetail } from "./screens/GameDetail";
-import { Achievements } from "./screens/Achievements";
-import { Profile } from "./screens/Profile";
-import { Settings } from "./screens/Settings";
-import { Auth } from "./screens/Auth";
+} from "./lib/services/supabase";
+import { TopBar } from "./components/layout/TopBar";
+import { Footer } from "./components/layout/Footer";
+import { OrbitSplash, type WindowTransitionPhase } from "./components/layout/OrbitSplash";
+import { Home } from "./screens/home/Home";
+import { Library } from "./screens/library/Library";
+import { GameDetail } from "./screens/games/GameDetail";
+import { Achievements } from "./screens/achievements/Achievements";
+import { Profile } from "./screens/profile/Profile";
+import { Settings } from "./screens/settings/Settings";
+import { Auth } from "./screens/auth/Auth";
+import { Updates } from "./screens/updates/Updates";
 
 const SYNC_TEXT: Record<api.SyncProgress["phase"], string> = {
   stores: "Procurando jogos instalados…",
@@ -82,9 +84,15 @@ function prefersReducedMotion() {
 function Shell() {
   const { pathname } = useLocation();
   const client = useQueryClient();
+  const update = useAppUpdate();
   const [authMode, setAuthMode] = useState<AuthMode>(() => getAuthMode());
   const [syncBar, setSyncBar] = useState<api.SyncProgress | null>(null);
   const [cloudError, setCloudError] = useState("");
+  const [closeNotice, setCloseNotice] = useState(false);
+  const [startupPending, setStartupPending] = useState(false);
+  const [startupDismissed, setStartupDismissed] = useState(false);
+  const [startupError, setStartupError] = useState("");
+  const { data: settings } = useQuery({ queryKey: ["settings"], queryFn: api.getSettings });
   const [windowPhase, setWindowPhase] = useState<WindowTransitionPhase>(() =>
     isTauri() && !prefersReducedMotion() ? "enter" : "idle",
   );
@@ -110,10 +118,10 @@ function Shell() {
     if (!prefersReducedMotion()) {
       enterTimer = setTimeout(() => setWindowPhase("idle"), 1400);
     }
-    const onRequestClose = () => {
+    const hideWindow = () => {
       if (closing) return;
       if (prefersReducedMotion()) {
-        void getCurrentWindow().close();
+        void invoke("hide_to_tray").catch(console.error);
         return;
       }
       closing = true;
@@ -121,21 +129,27 @@ function Shell() {
       clearTimeout(exitTimer);
       setWindowPhase("exit");
       exitTimer = setTimeout(() => {
-        void getCurrentWindow()
-          .close()
+        void invoke("hide_to_tray")
+          .catch(console.error)
           .finally(() => {
             closing = false;
             setWindowPhase("idle");
           });
       }, 920);
     };
+    const onRequestClose = () => {
+      if (localStorage.getItem("orbit.trayNotice") !== "1") setCloseNotice(true);
+      else hideWindow();
+    };
     const revealUnlisten = listen("orbit-reveal", playEnter);
+    const closeUnlisten = listen("orbit-request-close", onRequestClose);
     window.addEventListener("orbit-request-close", onRequestClose);
     return () => {
       clearTimeout(enterTimer);
       clearTimeout(exitTimer);
       window.removeEventListener("orbit-request-close", onRequestClose);
       void revealUnlisten.then((off) => off());
+      void closeUnlisten.then((off) => off());
     };
   }, []);
   useEffect(() => {
@@ -198,6 +212,19 @@ function Shell() {
     };
   }, [client]);
   const onAuth = pathname === "/entrar" || authMode === "unauthenticated";
+  async function chooseStartup(autostart: boolean) {
+    setStartupPending(true);
+    setStartupError("");
+    try {
+      await api.setSettings({ autostart });
+      await client.invalidateQueries({ queryKey: ["settings"] });
+      setStartupDismissed(true);
+    } catch {
+      setStartupError("Não foi possível alterar a inicialização com o Windows.");
+    } finally {
+      setStartupPending(false);
+    }
+  }
   useEffect(() => {
     if (!isTauri()) return;
     void invoke("set_discord_screen", { path: pathname }).catch(() => {});
@@ -261,6 +288,38 @@ function Shell() {
       : windowPhase === "exit"
         ? " win-exiting"
         : "");
+  const closeDialog = closeNotice && (
+    <SkyDialog small labelledBy="tray-notice-title" onClose={() => setCloseNotice(false)}>
+      {(cancel) => (
+        <div className="confirm">
+          <h2 id="tray-notice-title">O Orbit continua em segundo plano</h2>
+          <p>Ao fechar a janela, o Orbit fica na bandeja do Windows, perto do relógio. Clique no ícone para abrir de novo ou escolha Sair pelo menu do ícone.</p>
+          <div className="confirm-foot">
+            <Button onClick={cancel} data-autofocus>Cancelar</Button>
+            <Button variant="accent" onClick={() => {
+              localStorage.setItem("orbit.trayNotice", "1");
+              setCloseNotice(false);
+              window.dispatchEvent(new Event("orbit-request-close"));
+            }}>Fechar janela</Button>
+          </div>
+        </div>
+      )}
+    </SkyDialog>
+  );
+  const startupDialog = isTauri() && settings?.autostartChosen === false &&
+    !startupDismissed && !closeNotice && (
+      <SkyDialog small labelledBy="startup-title" busy={startupPending} onClose={() => setStartupDismissed(true)}>
+        <div className="confirm">
+          <h2 id="startup-title">Abrir o Orbit junto com o Windows?</h2>
+          <p>Se ativar, o Orbit começa na bandeja para acompanhar suas sessões. Você pode mudar essa escolha em Configurações › Aparência.</p>
+          {startupError && <p className="so-err" role="alert">{startupError}</p>}
+          <div className="confirm-foot">
+            <Button data-autofocus disabled={startupPending} onClick={() => void chooseStartup(false)}>Não iniciar</Button>
+            <Button variant="accent" disabled={startupPending} onClick={() => void chooseStartup(true)}>Iniciar com o Windows</Button>
+          </div>
+        </div>
+      </SkyDialog>
+    );
   if (onAuth) {
     return (
       <>
@@ -271,6 +330,8 @@ function Shell() {
           </div>
         </div>
         <OrbitSplash phase={windowPhase} />
+        {closeDialog}
+        {startupDialog}
       </>
     );
   }
@@ -282,6 +343,12 @@ function Shell() {
     <>
       <div className={winClass}>
         <TopBar />
+        {pathname !== "/atualizacoes" && !update.isError && update.data?.status === "available" && (
+          <div className="global-sync update-banner" role="status">
+            <span>Orbit {update.data.version} disponível.</span>
+            <Link to="/atualizacoes">Ver atualização</Link>
+          </div>
+        )}
         {cloudBanner}
         {/* Configurações mostra o próprio andamento, com detalhes. */}
         {syncBar && syncBar.phase !== "idle" && pathname !== "/configuracoes" && (
@@ -305,6 +372,7 @@ function Shell() {
             <Route path="/conquistas" element={<Achievements />} />
             <Route path="/perfil" element={<Profile />} />
             <Route path="/configuracoes" element={<Settings />} />
+            <Route path="/atualizacoes" element={<Updates />} />
             <Route path="/entrar" element={<Auth />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
@@ -312,6 +380,8 @@ function Shell() {
         <Footer />
       </div>
       <OrbitSplash phase={windowPhase} />
+      {closeDialog}
+      {startupDialog}
     </>
   );
 }

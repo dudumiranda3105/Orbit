@@ -1,0 +1,52 @@
+name: Orbit Windows
+
+on:
+  workflow_dispatch:
+
+jobs:
+  release:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    env:
+      ORBIT_UPDATER_PUBLIC_KEY: ${{ vars.ORBIT_UPDATER_PUBLIC_KEY }}
+      VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
+      VITE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.VITE_SUPABASE_PUBLISHABLE_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Validate release variables
+        shell: pwsh
+        run: |
+          if (-not $env:ORBIT_UPDATER_PUBLIC_KEY) { throw "Configure ORBIT_UPDATER_PUBLIC_KEY." }
+          if (-not $env:VITE_SUPABASE_URL -or -not $env:VITE_SUPABASE_PUBLISHABLE_KEY) {
+            throw "Configure as variáveis públicas do Supabase."
+          }
+      - run: npm ci
+      - name: Load release notes
+        id: notes
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $notes = Get-Content "docs/releases/$version.md" -Raw -ErrorAction Stop
+          if (-not $notes.Trim()) { throw "Faltam as notas da versão $version." }
+          $delimiter = [guid]::NewGuid().ToString()
+          "body<<$delimiter`n$notes`n$delimiter" >> $env:GITHUB_OUTPUT
+      - run: npm test
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          args: --config src-tauri/tauri.release.conf.json
+          tagName: v__VERSION__
+          releaseName: Orbit __VERSION__
+          releaseBody: ${{ steps.notes.outputs.body }}
+          releaseDraft: true
+          updaterJsonPreferNsis: true

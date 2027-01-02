@@ -1,5 +1,5 @@
 import { Button, EventHorizon, PlanetShield, StarLog } from "../../ui";
-import { AppVersion } from "../AppVersion";
+import { AppVersion } from "../layout/AppVersion";
 import { Row, Section, type SectionId } from "./parts";
 
 export function Sobre({ active, onOpenLog }: { active: SectionId; onOpenLog: () => void }) {

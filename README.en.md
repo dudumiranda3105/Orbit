@@ -16,6 +16,15 @@
 
 Orbit is a Windows game launcher and achievement tracker with a space-inspired interface. Bring games from different sources together, track your progress, and customize your profile. The local library works without an account.
 
+![Orbit home screen](docs/images/orbit-inicio.png)
+
+<details>
+<summary>View the game library</summary>
+
+![Orbit game library](docs/images/orbit-biblioteca.png)
+
+</details>
+
 ## Features
 
 - **Unified library:** Steam, Steam Families, Epic Games, GOG Galaxy, local folders, manually added executables, and RetroAchievements history.
@@ -30,7 +39,9 @@ Orbit is a Windows game launcher and achievement tracker with a space-inspired i
 
 ## Getting started
 
-Version **0.5.0** is an early release; features and integrations may change. The application interface is in Brazilian Portuguese.
+Orbit is in preview. Features and integrations may change. The application interface is in Brazilian Portuguese.
+
+> **Windows warning** — The installers do not yet have an Authenticode publisher signature. [SmartScreen](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation) may display “Windows protected your PC” or list an unknown publisher. Only download from the official Releases page below. Cancel installation if you cannot verify the source.
 
 1. Check [Releases](https://github.com/dudumiranda3105/Orbit/releases) for published installers.
 2. Download the NSIS (.exe) or MSI (.msi) installer for your Windows PC.
@@ -77,6 +88,15 @@ npm ci
 npm run tauri dev
 ~~~
 
+### Project structure
+
+- [`src/`](src/) contains the React interface and application assets.
+- [`src-tauri/`](src-tauri/) contains the Rust backend, Tauri configuration, and installer icons.
+- [`supabase/`](supabase/) contains migrations and functions for online profiles.
+- [`docs/`](docs/) contains guides, [documentation images](docs/images/), and the [Discord server setup scripts](docs/discord/LEIA-ME.md).
+
+Playwright CLI writes generated captures and logs to `docs/.playwright-cli/`. Git ignores this folder.
+
 ### Tests and installers
 
 | Task | Command |
@@ -88,6 +108,8 @@ npm run tauri dev
 
 Installers are generated under `src-tauri/target/release/bundle/nsis/` and `src-tauri/target/release/bundle/msi/`. The distribution includes the application, not games, ROMs, or personal credentials.
 
+GitHub Actions runs tests and builds Windows installers for testing. The [distribution guide](docs/releases.md) explains how to sign updates for Orbit's updater.
+
 ### Sign-in and online profiles
 
 Copy `.env.example` to `.env.local` and set `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` to your project's URL and public key. Follow the [Supabase guide](docs/supabase.md) to apply migrations and configure authentication. Never put `service_role` or secret keys into client-facing `VITE_` variables.
@@ -98,6 +120,6 @@ Join the [official Orbit Discord server](https://discord.gg/3BJydgHnq9) for news
 
 ## Contributing
 
-Open a [GitHub issue](https://github.com/dudumiranda3105/Orbit/issues) to report a problem or suggest an improvement. Include your Orbit version, Windows version, and reproduction steps. Remove personal data from screenshots and logs.
+[Report a problem or suggest an improvement](https://github.com/dudumiranda3105/Orbit/issues/new/choose). For bugs, include your Orbit version, Windows version, and reproduction steps. Remove personal data from screenshots and logs.
 
 Released under the [MIT license](LICENSE). Orbit is an independent project and is not affiliated with the integrated platforms.

@@ -1,5 +1,5 @@
 import { Button, Folder as FolderIcon, FolderPlus, Toggle, Trash, Trophy } from "../../ui";
-import type { Folder, OrbitGamesSuggestion } from "../../lib/api";
+import type { Folder, OrbitGamesSuggestion } from "../../lib/services/api";
 import { Row, Section, type SectionId } from "./parts";
 
 const GROUPS = [

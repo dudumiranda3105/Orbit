@@ -16,6 +16,15 @@
 
 Orbit é um launcher e rastreador de conquistas para Windows, com uma interface inspirada no espaço. Centralize jogos de diferentes origens, acompanhe sua evolução e personalize seu perfil sem precisar manter várias bibliotecas abertas. A biblioteca local funciona sem conta.
 
+![Tela inicial do Orbit](docs/images/orbit-inicio.png)
+
+<details>
+<summary>Ver a biblioteca de jogos</summary>
+
+![Biblioteca de jogos do Orbit](docs/images/orbit-biblioteca.png)
+
+</details>
+
 ## Recursos
 
 - **Biblioteca unificada:** Steam, Steam Families, Epic Games, GOG Galaxy, jogos de pastas locais, executáveis adicionados manualmente e histórico do RetroAchievements.
@@ -30,7 +39,9 @@ Orbit é um launcher e rastreador de conquistas para Windows, com uma interface 
 
 ## Como experimentar
 
-A versão **0.5.0** é uma versão inicial do projeto; recursos e integrações podem mudar.
+O Orbit está em prévia. Recursos e integrações podem mudar.
+
+> **Aviso do Windows** — Os instaladores ainda não têm assinatura de editor (Authenticode). O [SmartScreen](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation) pode mostrar “O Windows protegeu o computador” ou indicar um editor desconhecido. Baixe somente da página oficial de Releases abaixo. Se não puder confirmar a origem do arquivo, cancele a instalação.
 
 1. Consulte a página de [Releases](https://github.com/dudumiranda3105/Orbit/releases) para verificar os instaladores publicados.
 2. Baixe o instalador NSIS (.exe) ou MSI (.msi) compatível com seu Windows.
@@ -77,6 +88,15 @@ npm ci
 npm run tauri dev
 ~~~
 
+### Estrutura do projeto
+
+- [`src/`](src/) contém a interface React e os recursos usados pelo app.
+- [`src-tauri/`](src-tauri/) contém o backend Rust, a configuração do Tauri e os ícones dos instaladores.
+- [`supabase/`](supabase/) contém as migrações e funções do perfil online.
+- [`docs/`](docs/) reúne os guias, as [imagens da documentação](docs/images/) e os [scripts de configuração do servidor Discord](docs/discord/LEIA-ME.md).
+
+O Playwright CLI grava as capturas e os logs gerados em `docs/.playwright-cli/`. Essa pasta fica fora do Git.
+
 ### Testes e instaladores
 
 | Tarefa | Comando |
@@ -88,6 +108,8 @@ npm run tauri dev
 
 Os instaladores são gerados em `src-tauri/target/release/bundle/nsis/` e `src-tauri/target/release/bundle/msi/`. A distribuição inclui a aplicação, não jogos, ROMs ou credenciais pessoais.
 
+O GitHub Actions testa o app e gera instaladores de teste. O [guia de distribuição](docs/releases.md) explica como preparar uma release com a assinatura do atualizador do Orbit.
+
 ### Login e perfil online
 
 Copie `.env.example` para `.env.local` e configure `VITE_SUPABASE_URL` e `VITE_SUPABASE_PUBLISHABLE_KEY` com a URL e a chave pública do seu projeto. Siga o [guia do Supabase](docs/supabase.md) para aplicar as migrações e preparar a autenticação. Nunca use chaves `service_role` ou secret em variáveis `VITE_` destinadas ao consumidor.
@@ -98,6 +120,6 @@ Entre no [servidor oficial do Orbit no Discord](https://discord.gg/3BJydgHnq9) p
 
 ## Contribuir
 
-Encontrou um problema ou tem uma ideia? Abra uma [issue](https://github.com/dudumiranda3105/Orbit/issues) com sua versão do Orbit, versão do Windows e passos para reproduzir o problema. Remova dados pessoais de capturas e logs.
+[Relate um problema ou sugira uma melhoria](https://github.com/dudumiranda3105/Orbit/issues/new/choose). Para erros, informe as versões do Orbit e do Windows e os passos para reproduzir o problema. Remova dados pessoais de capturas e logs.
 
 Distribuído sob a [licença MIT](LICENSE). Orbit é um projeto independente, sem afiliação às plataformas integradas.

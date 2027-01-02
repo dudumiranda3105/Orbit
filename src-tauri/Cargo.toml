@@ -1,6 +1,6 @@
 [package]
 name = "orbit"
-version = "0.5.0"
+version = "0.6.1"
 description = "Launcher de jogos e rastreador de conquistas"
 authors = ["iSoft"]
 edition = "2024"
@@ -23,7 +23,7 @@ tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2.0.21"
-rusqlite = { version = "0.44.0", features = ["bundled"] }
+rusqlite = { version = "0.44.0", features = ["bundled", "backup"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
 keyvalues-parser = "0.2.4"
 winreg = "0.56.0"
@@ -39,6 +39,8 @@ tauri-plugin-single-instance = "2"
 tauri-plugin-autostart = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-dialog = "2"
+tauri-plugin-updater = "2"
+tempfile = "3.27.0"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
@@ -51,5 +53,4 @@ strip = true
 
 [dev-dependencies]
 httpmock = "0.9.0"
-tempfile = "3.27.0"
 tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread"] }

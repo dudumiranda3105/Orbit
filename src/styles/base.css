@@ -1,6 +1,6 @@
-@import "./tokens.css";
-@import "./orbit.css";
-@import "./compact.css";
+@import "./theme/tokens.css";
+@import "./global/orbit.css";
+@import "./global/compact.css";
 
 * {
   box-sizing: border-box;
